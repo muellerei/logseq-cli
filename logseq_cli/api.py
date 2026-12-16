@@ -907,6 +907,8 @@ class LogseqAPI:
         ``{"uuid": ...}``, so every caller reads ``result["uuid"]``."""
         uuid = _block_uuid_from_result(result)
         if not uuid:
+            if method.endswith(".insertBlock"):
+                self._refuse_gone_anchor(method, target)
             raise _not_verified(method, target, "a new block", "no block uuid in the answer")
         return result if isinstance(result, dict) else {"uuid": uuid}
 
@@ -921,6 +923,10 @@ class LogseqAPI:
         to the proof's error, or raised with the blocks counted."""
         old = {b.get("uuid") for b in before}
         new = [b for b in self._blocks_in(place) if b.get("uuid") not in old]
+        if not new:
+            # Nothing landed: the anchor may be gone. Some blocks landing
+            # shows it was there.
+            self._refuse_gone_anchor(method, target)
         failed, landed = None, len(new)
         if len(new) != len(texts):
             failed = _not_verified(method, target, _block_count_text(len(texts)), str(len(new)))
@@ -972,8 +978,29 @@ class LogseqAPI:
                 ok = False
             where = f"it directly {place} block {to[:8]}..."
         if not ok:
+            self._refuse_gone_anchor(method, to)
             raise _not_verified(method, target, where, "it somewhere else")
         return result
+
+    def _refuse_gone_anchor(self, method, anchor):
+        """Name a write's anchor that is gone, rather than a write that did
+        not show: Logseq answers a write under an unknown anchor with null and
+        writes nothing (measured, 0.10.15). A block this call wrote and that
+        is gone means Logseq dropped what was written (it read the page
+        again): WriteReverted. One the caller named is BlockNotFound, as the
+        dry run says. Read past the cache; a page's uuid anchors a batch
+        too, so a page under it is no missing anchor."""
+        anchor = str(anchor).lower()
+        if self.get_block(anchor, include_children=False, cached=False) \
+                or self.get_page(anchor, cached=False):
+            return
+        short = method.rsplit(".", 1)[-1]
+        mine = self.expected.get(anchor)
+        if mine is not None and not mine.gone:
+            raise WriteReverted(f"{short}: block {anchor[:8]}... this call had written is "
+                                "gone, so nothing could go there.")
+        raise BlockNotFound(f"{short}: block {anchor[:8]}... not found, so nothing could "
+                            "go there.", id=anchor)
 
     def _prove_text(self, method, target, result, *, content, properties):
         """The block reads back as ``content``, with ``properties`` stored.

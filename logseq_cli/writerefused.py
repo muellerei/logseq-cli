@@ -65,8 +65,10 @@ class BlockRefsInto(WriteRefused):
 
 
 class BlockNotFound(WriteRefused):
-    """The block the caller meant is gone, found out before the write it
-    refuses (a call may have written other blocks before, as copy-block does).
+    """The block the caller meant is gone: found out before the write it
+    refuses, or by the write itself, when Logseq answered a write anchored
+    on it with null (a call may have written other blocks before, as
+    copy-block does). Never a block this call wrote: that is WriteReverted.
     Field: id (or content and page, for a block picked by its text)."""
     reason = "block_not_found"
 

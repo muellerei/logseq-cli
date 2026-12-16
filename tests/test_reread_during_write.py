@@ -314,3 +314,61 @@ class TestEveryRefusalHasAReason:
         assert list(error["failed"]) == [double.uuid_of("old two")]
         assert error["failed_reasons"] == {double.uuid_of("old two"): "logseq_error"}
         assert error["writes_remaining"] == 1 and error["writes_landed"] == 1
+
+
+# --- an anchor that is gone ------------------------------------------------------
+
+def _read_again(double, *, after: int, before: int, new_uuids=False):
+    """Logseq reads the page again before write ``before``, at the state the
+    graph had after write ``after``."""
+    kept = []
+    double.on_write(after, lambda: kept.append(double.snapshot()), phase="after")
+    double.on_write(before, lambda: double.revert_to(kept[0], new_uuids=new_uuids))
+
+
+class TestAnAnchorThatIsGone:
+    def test_one_this_call_wrote_is_write_reverted_with_the_balance(self, monkeypatch):
+        double = _block_by_block(monkeypatch)
+        _read_again(double, after=1, before=4)
+        r = _insert_tree(double)
+        assert r.exit_code == 1
+        error = json.loads(r.stderr)
+        assert error["reason"] == "write_reverted"
+        assert "this call had written is gone" in error["error"]
+        assert error["writes_remaining"] == 1
+        assert [g["text"] for g in error["writes_gone"]] == ["c1", "r2"]
+        assert "3 blocks written in this call (no rollback); checked now: 1 is still there, " \
+               "2 are not found under their uuid" in error["error"]
+        assert double.tree("Notes") == [("anchor", [("r1", [])])]
+
+    def test_after_new_uuids_every_block_is_named_and_reading_is_advised(self, monkeypatch):
+        double = _block_by_block(monkeypatch)
+        _read_again(double, after=1, before=4, new_uuids=True)
+        error = json.loads(_insert_tree(double).stderr)
+        assert error["reason"] == "write_reverted"
+        assert [g["text"] for g in error["writes_gone"]] == ["r1", "c1", "r2"]
+        assert "read the page, then write only what is missing" in error["error"]
+
+    def test_one_the_caller_named_is_block_not_found(self, monkeypatch):
+        double = LogseqHttpDouble.installed(monkeypatch, {"Notes": ["anchor"]})
+        anchor = double.uuid_of("anchor")
+        double.on_write(1, lambda: double.delete_block(anchor))
+        r = _cli("insert-block", "--child-of", anchor, "--content", "x")
+        error = json.loads(r.stderr)
+        assert (error["reason"], error["id"]) == ("block_not_found", anchor)
+        assert error["writes_landed"] == 0
+
+    def test_an_anchor_still_there_stays_write_not_verified(self, monkeypatch):
+        double = LogseqHttpDouble.installed(monkeypatch, {"Notes": ["anchor"]},
+                                            modes={"insertBlock": "noop"})
+        r = _cli("insert-block", "--child-of", double.uuid_of("anchor"), "--content", "x")
+        assert json.loads(r.stderr)["reason"] == "write_not_verified"
+
+    def test_a_move_whose_target_this_call_wrote_is_gone(self, double, api):
+        double.add_page("Notes", ["first", "mover"])
+        before = double.snapshot()
+        target = api.insert_block(double.uuid_of("first"), "target", {"sibling": True})["uuid"]
+        double.revert_to(before)
+        from logseq_cli.writerefused import WriteReverted
+        with pytest.raises(WriteReverted):
+            api.move_block(double.uuid_of("mover"), target, {"children": True})
