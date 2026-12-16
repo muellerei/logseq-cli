@@ -548,6 +548,9 @@ class LogseqAPI:
         # request is not a block: a batch of 98 is one, and 98 landed.
         self.expected = {}
         self.expecting_writes = 0
+        # Whether a write set an expectation since the balance was last read
+        # before a removal (remove_block): one check per run of writes.
+        self._written_since_check = False
         # While the balance is read: the time.monotonic() by which every
         # request must be done (_post). None otherwise.
         self._deadline = None
@@ -754,11 +757,13 @@ class LogseqAPI:
                 for uuid, text in refused.landed:
                     self._expecting(uuid).text = text
                 self.expecting_writes += 1
+                self._written_since_check = True
             raise
         self.write_unproven = earlier
         self.writes_landed += count
         if short not in _NO_EXPECTATION:
             getattr(self, f"_expect_{short}")(args, target, result, proof_args or {}, count)
+            self._written_since_check |= short != "removeBlock"
         return result
 
     # What each write leaves for the balance, one per write short name but
@@ -813,12 +818,8 @@ class LogseqAPI:
     def _expect_removeBlock(self, args, target, result, proof_args, count):
         """Not counted: a removal leaves nothing that must stand. A block
         this call wrote and removes again (strictinsert's stand-in,
-        ``count`` -1) leaves nothing at all, and its request is taken back,
-        as writes_landed takes back its count."""
-        if count < 0 and str(target).lower() in self.expected:
-            del self.expected[str(target).lower()]
-            self.expecting_writes -= 1
-        else:
+        ``count`` -1) was taken out of the book before (remove_block)."""
+        if count >= 0:
             self._expecting(target).gone = True
 
     # The balance: how long its reads may take in all, and how many uuids one
@@ -1658,7 +1659,33 @@ class LogseqAPI:
         remains, and a refusal that counted them would tell a retry of writes
         that are gone: the removal takes the insert's count back instead of
         adding its own. A removal that fails raises before, and the block,
-        which stays, counts."""
+        which stays, counts. Its expectation goes before the removal is
+        checked: a balance names it as a block written, and it is not one.
+
+        Before anything is removed after writes of this call that left
+        expectations, those are read back (:meth:`balance`), once per run of
+        writes: a removal follows a copy (copy-block --remove), new children
+        (a section replaced) or a batch beside a stand-in, and it is right
+        only while those still stand. If Logseq read the page again and
+        dropped them, the source, the old children or the stand-in stay, and
+        WriteReverted says why. Also after a single write, unlike the check
+        at the end of a call: what is at stake here is a removal. A check
+        that cannot read refuses too (WriteNotVerified)."""
+        if written_here and str(block_uuid).lower() in self.expected:
+            del self.expected[str(block_uuid).lower()]
+            self.expecting_writes -= 1
+        if self._written_since_check:
+            self._written_since_check = False
+            balance = self.balance()
+            if balance.unchecked:
+                raise WriteNotVerified(
+                    f"Block {block_uuid[:8]}.. was not removed: the blocks this call wrote "
+                    "could not be read back to check that they are still there.",
+                    balance=balance)
+            if balance.lost:
+                raise WriteReverted(
+                    f"Block {block_uuid[:8]}.. was not removed: what this call wrote "
+                    "before is not all there any more.", balance=balance)
         if expect_tree is not None:
             current = self.get_block(block_uuid, include_children=True, cached=False)
             if not current:

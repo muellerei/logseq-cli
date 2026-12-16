@@ -30,6 +30,8 @@ Switches, all on the instance:
   is Logseq reading a page file again from disk in the middle of a call.
 * ``balance_query_fails``: ``None``, ``"error"`` or ``"timeout"`` for the
   query that asks for blocks by uuid (``LogseqAPI.balance``).
+* ``on_balance_query(callback)``: run ``callback`` once, right before that
+  query is answered: a page read again after the last write's proof.
 * ``editing``: the uuid of the block open in the editor, or ``None``.
 * ``blocks_without_content``: block answers leave ``content`` out. Not a
   form Logseq was seen to answer; it stands for a hash that cannot be taken.
@@ -350,6 +352,7 @@ class LogseqHttpDouble:
         self._writes_seen = 0       # write requests of any method so far
         self._write_hooks = {}      # n -> [(phase, callback)] at the n-th write
         self.balance_query_fails = None   # None, "error" or "timeout"
+        self._before_balance_query = []   # callbacks, once each
         self._next_id = 100
         self._next_uuid = 0
         self._handlers = {
@@ -422,6 +425,12 @@ class LogseqHttpDouble:
         if phase not in ("before", "after"):
             raise ValueError(f"phase must be before or after, not {phase!r}")
         self._write_hooks.setdefault(n, []).append((phase, callback))
+
+    def on_balance_query(self, callback):
+        """Run ``callback`` once, before the next query for blocks by uuid is
+        answered: Logseq reading a page again after the call's last proof
+        and before it checks what it wrote."""
+        self._before_balance_query.append(callback)
 
     def revert_to(self, snapshot, *, new_uuids: bool = False):
         """Logseq reads the page files again from disk, holding the state of
@@ -839,6 +848,9 @@ class LogseqHttpDouble:
         the top of a page); a uuid no block has gives no row. The form of
         the pull's keys follows the other pulls modelled here; not measured
         for this query itself."""
+        hooks, self._before_balance_query = self._before_balance_query, []
+        for callback in hooks:
+            callback()
         if self.balance_query_fails == "timeout":
             raise requests.exceptions.Timeout("datascriptQuery timed out (double)")
         if self.balance_query_fails == "error":

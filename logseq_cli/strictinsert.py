@@ -431,8 +431,16 @@ def insert_tree_keeping_ids(api, tree: list, where: str, target: str) -> list:
             _remove_stand_in(api, stand_in, failed)
         raise
     if stand_in:
-        # The batch landed: a stand-in left behind is an error of its own.
-        api.remove_block(stand_in, expect_tree=None, written_here=True)
+        # The batch landed: a stand-in left behind is an error of its own,
+        # and the error names it (the balance does not: it is no block the
+        # caller asked for).
+        try:
+            api.remove_block(stand_in, expect_tree=None, written_here=True)
+        except WriteRefused as refused:
+            refused.args = (f"{refused} The empty stand-in block {stand_in[:8]}... "
+                            "written for the batch is still there.", *refused.args[1:])
+            refused.fields["stand_in"] = stand_in
+            raise
 
     expected = count_blocks(tree)
     after_tree = api.get_page_blocks_tree(page_name) or []

@@ -457,3 +457,61 @@ class TestTheCheckAtTheEnd:
         error = json.loads(r.stderr)
         assert error["reason"] == "write_reverted"
         assert error["copied_id"]
+
+
+# --- a removal only against writes that still stand -------------------------------
+
+class TestRemovalOnlyAgainstWhatStands:
+    def test_copy_block_remove_keeps_the_source_when_the_copy_is_gone(self, monkeypatch):
+        double = LogseqHttpDouble.installed(
+            monkeypatch, {"Notes": [{"content": "source", "children": ["kid"]}],
+                          "Target": ["t"]})
+        source = double.uuid_of("source")
+        kept = []
+        double.on_write(1, lambda: kept.append(double.snapshot()))
+        double.on_balance_query(lambda: double.revert_to(kept[0]))
+        r = _cli("copy-block", "--id", source, "--to-page", "Target", "--remove")
+        error = json.loads(r.stderr)
+        assert error["reason"] == "write_reverted"
+        assert double.uuid_of("source") == source
+        assert double.sent("removeBlock") == []
+
+    def test_old_children_stay_when_the_new_ones_are_gone(self, double, api):
+        double.add_page("Notes", [{"content": "section", "children": ["old"]}])
+        section, old = double.uuid_of("section"), double.uuid_of("old")
+        before = double.snapshot()
+        api.update_block(section, "section, new text")
+        api.insert_block(section, "new", {"sibling": False})
+        double.revert_to(before)
+        from logseq_cli.writerefused import WriteReverted
+        with pytest.raises(WriteReverted):
+            api.remove_block(old, expect_tree=None)
+        assert double.uuid_of("old") == old
+
+    def test_one_check_per_run_of_writes_not_per_removal(self, double, api):
+        double.add_page("Notes", [{"content": "section", "children": ["old 1", "old 2"]}])
+        section = double.uuid_of("section")
+        api.insert_block(section, "new", {"sibling": False})
+        api.remove_block(double.uuid_of("old 1"), expect_tree=None)
+        api.remove_block(double.uuid_of("old 2"), expect_tree=None)
+        assert len(_balance_queries(double)) == 1
+
+    def test_a_command_that_only_removes_asks_nothing(self, monkeypatch):
+        double = LogseqHttpDouble.installed(monkeypatch, {"Notes": ["gone soon"]})
+        r = _cli("remove-block", "--id", double.uuid_of("gone soon"))
+        assert r.exit_code == 0, r.stderr
+        assert _balance_queries(double) == []
+
+    def test_a_stand_in_left_after_a_lost_batch_is_named(self, monkeypatch):
+        # An empty page takes a stand-in block, the batch goes beside it, and
+        # the stand-in is removed: not when the batch is gone meanwhile.
+        double = LogseqHttpDouble.installed(monkeypatch, {"Notes": ["x"], "Empty": []})
+        kept = []
+        double.on_write(1, lambda: kept.append(double.snapshot()), phase="after")
+        double.on_balance_query(lambda: double.revert_to(kept[0]))
+        r = _cli("insert-block", "--page", "Empty", "--tree", "- a\n\t- b", "--keep-ids")
+        error = json.loads(r.stderr)
+        assert error["reason"] == "write_reverted"
+        assert error["stand_in"]
+        assert error["stand_in"] not in [g["uuid"] for g in error["writes_gone"]]
+        assert "stand-in" in error["error"]
