@@ -55,6 +55,27 @@ file carries most of the reasoning behind the tool.
 
 ### Fixed
 
+- A tree written in one call (`insert-block --tree`/`--tree-file`, the tree
+  forms of `add-journal-content`, `add-note-content` and `add-journal-block`,
+  every `--keep-ids` write) lost the indentation of the lines after a
+  block's first. Logseq's `insertBatchBlock` takes up to two leading
+  whitespace characters off each such line, at any depth and with or without
+  `keepUUID` (measured on 0.10.15); `insertBlock` keeps them. The proof
+  caught it and the call failed with `write_not_verified`, but the blocks
+  written so far stayed, the outdented one among them. Two agent sessions
+  ran into it with a JSON code block and a shell heredoc in a child block.
+  The client now sends every line that starts with whitespace two spaces
+  deeper, and Logseq takes those two off again; the proof still compares with
+  the text as given. Lines without leading whitespace go as they are, so
+  should Logseq stop outdenting, only the blocks that fail today would fail,
+  and the error then says that Logseq no longer takes the two spaces off.
+  Measured live before the change: nine cases (code with tabs and blank
+  lines, an indented fence, a `:LOGBOOK:` drawer, mixed indentation, a
+  non-breaking space, property-only blocks, `keepUUID`) all arrived as given,
+  in the database and in the page file. Sending each block on its own
+  through `insertBlock` was rejected: that write is proven by its uuid, not
+  its text, and more single writes widen the window in which a File Reload
+  drops blocks.
 - A failure after writes said "N earlier write(s) in this call landed and
   remain" from a count of writes that had been proven at the time. When
   Logseq read the page file again in the middle of the call, some of them
