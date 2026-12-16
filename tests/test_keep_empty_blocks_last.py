@@ -395,7 +395,8 @@ class TestAWriteThatStopsHalfway:
         assert r.exit_code != 0
         error = json.loads(r.stderr)
         assert error["writes_landed"] == 1, error
-        assert "check before retrying" in error["error"], error
+        assert "1 block written in this call (no rollback); checked now: it is still there." \
+            in error["error"], error
         assert under_tasks(double)[1] == leaf("b")
 
 

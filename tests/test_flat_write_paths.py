@@ -139,7 +139,7 @@ class TestAddJournalEntry:
         assert "Added 3 block(s)" not in r.output
         # Names the partial state.
         assert error["writes_landed"] == 1
-        assert "1 earlier write(s) in this call landed and remain" in error["error"]
+        assert "1 block written in this call (no rollback); checked now: it is still there." in error["error"]
 
     def test_as_block_failure_aborts(self, monkeypatch):
         _dead_graph(monkeypatch)

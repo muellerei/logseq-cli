@@ -53,7 +53,11 @@ def test_a_write_without_answer_after_one_that_landed(monkeypatch, reason):
     assert error["reason"] == reason
     assert (error["writes_landed"], error["unproven_write"]) == (1, "appendBlockInPage")
     assert "Whether appendBlockInPage landed is not known." in error["error"]
-    assert "1 earlier write(s) in this call landed and remain" in error["error"]
+    assert {
+        "connection_refused": "1 earlier write(s) in this call landed; whether they are still "
+                              "there could not be checked: Logseq is not reachable.",
+        "timeout": "1 block written in this call (no rollback); checked now: it is still there.",
+    }[reason] in error["error"]
     assert double.tree("Probe Page") == [("a block", []), ("first", [])]
 
 
@@ -77,7 +81,7 @@ def test_a_proof_without_answer_names_the_write_it_proves(monkeypatch):
     error = json.loads(r.stderr)
     assert error["reason"] == "timeout"
     assert (error["writes_landed"], error["unproven_write"]) == (1, "insertBatchBlock")
-    assert "1 earlier write(s) in this call landed" in error["error"]
+    assert "1 block written in this call" in error["error"]
     assert double.sent("insertBatchBlock")
 
 

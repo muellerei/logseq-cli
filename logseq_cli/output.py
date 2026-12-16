@@ -10,7 +10,7 @@ import sys
 import click
 import requests
 
-from logseq_cli.api import BadResponseError, DatalogQueryError
+from logseq_cli.api import BadResponseError, DatalogQueryError, LogseqAPI
 from logseq_cli.config import ConfigError
 from logseq_cli.datalog import InvalidKeywordError
 from logseq_cli.headings import TitleHeadingOnly
@@ -41,13 +41,26 @@ def _with_on_failure(message: str, fields: dict) -> tuple:
     return (f"{message} {sentence}" if sentence else message), {**fields, **own}
 
 
-def _after_writes(message: str) -> tuple:
+def _balance(api, *, reachable: bool = True):
+    """The call's balance (``LogseqAPI.balance``), or ``None`` for an API
+    that keeps no book: a stand-in in tests, whose ``balance`` would answer
+    whatever a mock answers. Asked only once a write landed or one of the
+    call's writes left an expectation, so a failure before any write reads as
+    it always did and costs no request."""
+    if not isinstance(api, LogseqAPI) or not (api.writes_landed or api.expected):
+        return None
+    return api.balance(reachable=reachable)
+
+
+def _after_writes(message: str, *, reachable: bool = True) -> tuple:
     """``message`` and the fields for a failure of the connection, which can
     come after writes of the same call landed, and between a write and its
     proof: say both, as a refusal says the first. Nothing is added before
     the first write, so a read or a first contact reads as it always did.
 
-    The counts come from the call's LogseqAPI, when the command has one."""
+    The counts come from the call's LogseqAPI, when the command has one, and
+    the balance from reading its blocks again, unless Logseq refused the
+    connection (``reachable``)."""
     ctx = click.get_current_context(silent=True)
     obj = ctx.obj if ctx is not None and isinstance(ctx.obj, dict) else {}
     api = obj.get("api")
@@ -58,7 +71,9 @@ def _after_writes(message: str) -> tuple:
         message = f"{message} Whether {unproven} landed is not known."
         fields["unproven_write"] = unproven
     if landed:
-        message = f"{message} {partial_state(landed)}"
+        balance = _balance(api, reachable=reachable)
+        message = f"{message} {partial_state(landed, balance)}"
+        fields.update(balance.fields() if balance else {})
     elif unproven:
         message = f"{message} No earlier write of this call landed."
     if landed or unproven:
@@ -108,7 +123,7 @@ def handle_connection_error(func):
         except requests.ConnectionError:
             message, fields = _after_writes(
                 "Cannot connect to Logseq API. "
-                "Is Logseq running with the HTTP API enabled?")
+                "Is Logseq running with the HTTP API enabled?", reachable=False)
             fail(message, as_json=as_json, reason="connection_refused", **fields)
         except requests.Timeout:
             # A read that took longer than the request timeout. It used to be
@@ -170,9 +185,14 @@ def handle_connection_error(func):
             # falls after writes of the same call landed (copy-block --remove
             # with its source open) must say so, and one raised outside the
             # central write says it too. Exit 1 for all of them.
-            landed = click.get_current_context().obj["api"].writes_landed
-            message, fields = _with_on_failure(f"{e} {partial_state(landed)}",
-                                               {**e.fields, "writes_landed": landed})
+            # The balance is read once, here, unless the code that raised
+            # read it already (e.balance).
+            api = click.get_current_context().obj["api"]
+            landed = api.writes_landed
+            balance = e.balance if e.balance is not None else _balance(api)
+            message, fields = _with_on_failure(
+                f"{e} {partial_state(landed, balance)}",
+                {**e.fields, **(balance.fields() if balance else {}), "writes_landed": landed})
             fail(message, as_json=as_json, reason=e.reason, **fields)
         except IdLineError as e:
             # Refused before the write, like a line that splits the block: the

@@ -36,6 +36,7 @@ from logseq_cli.safety import guard_write
 # from the API they call. They live in a leaf module, so that
 # strictinsert and output need not import the HTTP client for them.
 from logseq_cli.writerefused import (  # noqa: F401  re-exported
+    Balance,
     BlockChanged,
     BlockNotFound,
     EditorOpen,
@@ -45,6 +46,7 @@ from logseq_cli.writerefused import (  # noqa: F401  re-exported
     RenameRefused,
     WriteNotVerified,
     WriteRefused,
+    WriteReverted,
 )
 
 
@@ -211,6 +213,37 @@ _METHODS = {
     "logseq.Editor.checkEditing": UI(),
     "logseq.Editor.exitEditingMode": UI(),
 }
+
+# The writes that leave nothing for the balance to check (LogseqAPI.balance),
+# with why. Every other write has an ``_expect_<name>`` method, and a test
+# fails for a write that has neither.
+_NO_EXPECTATION = {
+    "createPage": "a page: a page file read again from disk keeps its page, it is "
+                  "the blocks in it that can go",
+    "renamePage": "a page: its name is not a block of a file read again",
+    "deletePage": "a page: its name is not a block of a file read again",
+    "setBlocksId": "writes the id:: line into a block whose presence its own "
+                   "expectation checks; the hash leaves id:: lines out",
+}
+
+
+@dataclass
+class Expected:
+    """What one block should hold at the end of the call: what the writes
+    of the call to it left, as their proofs saw it.
+
+    ``text`` is for the message only and never compared: what was sent, or
+    read back where a proof had it. ``hash`` is set where a proof read the
+    block back and gave one (a changed block); a block written new has none,
+    since only its being there counts. ``move`` is ``(place, to)`` of the
+    last move. ``gone``: the call removed it.
+    """
+    uuid: str
+    text: str = ""
+    hash: str | None = None
+    move: tuple | None = None
+    gone: bool = False
+
 
 # Derived, never listed by hand: the names predate the registry and tests
 # import them.
@@ -509,6 +542,15 @@ class LogseqAPI:
         # handler names it beside writes_landed. None between writes, unless
         # one was left in doubt and the call went on writing (_write).
         self.write_unproven = None
+        # What each proven write left, by block uuid, and how many write
+        # requests set or changed such an expectation: the balance a failure
+        # reports and the check at the end of a call compare with them. A
+        # request is not a block: a batch of 98 is one, and 98 landed.
+        self.expected = {}
+        self.expecting_writes = 0
+        # While the balance is read: the time.monotonic() by which every
+        # request must be done (_post). None otherwise.
+        self._deadline = None
         # Why the call's first write is refused while any block is open
         # (refuse_open_before_first_write); None once it is sent, or when
         # the call asked for nothing of the kind.
@@ -559,6 +601,15 @@ class LogseqAPI:
             # client is built, because the group builds the client ahead of
             # --help and would load the config for every read.
             self._guard_write()
+        timeout = 30
+        if self._deadline is not None:
+            # The balance runs after a failure, a timeout among them: its
+            # reads share one short limit, so a slow Logseq does not make the
+            # report wait as long again.
+            timeout = self._deadline - time.monotonic()
+            if timeout <= 0:
+                raise requests.Timeout("no time left to check the writes of this call")
+            timeout = min(30, timeout)
         resp = requests.post(
             self.base_url,
             json={"method": method, "args": args},
@@ -566,7 +617,7 @@ class LogseqAPI:
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
             },
-            timeout=30,
+            timeout=timeout,
         )
         resp.raise_for_status()
         return resp
@@ -689,17 +740,164 @@ class LogseqAPI:
         # retry wrote the batch twice.
         earlier = self.write_unproven
         self.write_unproven = earlier or method.rsplit(".", 1)[-1]
+        short = method.rsplit(".", 1)[-1]
         try:
             result = self.call(method, args)
             result = getattr(self, f"_prove_{kind.proof}")(method, target, result,
                                                             **(proof_args or {}))
-        except WriteRefused:
+        except WriteRefused as refused:
             # Refused or not shown: the refusal says so, this write is not in doubt.
             self.write_unproven = earlier
+            # A batch that landed in part: its blocks stay, so they are
+            # expected, under the text the proof read.
+            if refused.landed:
+                for uuid, text in refused.landed:
+                    self._expecting(uuid).text = text
+                self.expecting_writes += 1
             raise
         self.write_unproven = earlier
         self.writes_landed += count
+        if short not in _NO_EXPECTATION:
+            getattr(self, f"_expect_{short}")(args, target, result, proof_args or {}, count)
         return result
+
+    # What each write leaves for the balance, one per write short name but
+    # those in _NO_EXPECTATION. Each gets the write's arguments, its target,
+    # what its proof returned and the proof's arguments; it sets the
+    # expectation of the block it wrote and counts the request.
+    def _expecting(self, uuid) -> Expected:
+        uuid = str(uuid).lower()
+        if uuid not in self.expected:
+            self.expected[uuid] = Expected(uuid)
+        return self.expected[uuid]
+
+    def _expect_created(self, uuid, text):
+        expected = self._expecting(uuid)
+        expected.text, expected.hash, expected.gone = text, None, False
+
+    def _expect_insertBlock(self, args, target, result, proof_args, count):
+        self._expect_created(result["uuid"], args[1])
+        self.expecting_writes += 1
+
+    def _expect_appendBlockInPage(self, args, target, result, proof_args, count):
+        self._expect_created(result["uuid"], args[1])
+        self.expecting_writes += 1
+
+    def _expect_insertBatchBlock(self, args, target, result, proof_args, count):
+        # The proof held every block with the text sent, in this order.
+        for uuid, text in zip(result, proof_args["texts"]):
+            self._expect_created(uuid, text)
+        self.expecting_writes += 1
+
+    def _expect_updateBlock(self, args, target, result, proof_args, count):
+        expected = self._expecting(target)
+        expected.text, expected.hash, expected.gone = args[1], result, False
+        self.expecting_writes += 1
+
+    def _expect_upsertBlockProperty(self, args, target, result, proof_args, count):
+        expected = self._expecting(target)
+        expected.text = expected.text or f"{args[1]}:: {_property_text(args[2]).strip()}"
+        expected.hash = result
+        self.expecting_writes += 1
+
+    def _expect_removeBlockProperty(self, args, target, result, proof_args, count):
+        expected = self._expecting(target)
+        expected.text = expected.text or f"no {args[1]}::"
+        expected.hash = result
+        self.expecting_writes += 1
+
+    def _expect_moveBlock(self, args, target, result, proof_args, count):
+        self._expecting(target).move = (proof_args["place"], proof_args["to"])
+        self.expecting_writes += 1
+
+    def _expect_removeBlock(self, args, target, result, proof_args, count):
+        """Not counted: a removal leaves nothing that must stand. A block
+        this call wrote and removes again (strictinsert's stand-in,
+        ``count`` -1) leaves nothing at all, and its request is taken back,
+        as writes_landed takes back its count."""
+        if count < 0 and str(target).lower() in self.expected:
+            del self.expected[str(target).lower()]
+            self.expecting_writes -= 1
+        else:
+            self._expecting(target).gone = True
+
+    # The balance: how long its reads may take in all, and how many uuids one
+    # query asks for.
+    balance_seconds = 5
+    _BALANCE_CHUNK = 100
+
+    def balance(self, *, reachable: bool = True) -> Balance:
+        """What the blocks of :attr:`expected` hold now, read by uuid.
+
+        One query per chunk of uuids, past the cache: the proofs' reads fill
+        it after every write, and an answer from it would hide a page Logseq
+        read again. Within ``balance_seconds`` in all. A block counts as
+        gone when no block has its uuid; a block that stands under a new
+        uuid after such a read is among them, which the message says. Never
+        raises: it runs while a failure is reported, and a traceback there
+        would hide the failure; what went wrong is ``unchecked``.
+        ``reachable=False``: Logseq refused the connection, and nothing is
+        asked.
+        """
+        expected = list(self.expected.values())
+        written = [e for e in expected if not e.gone]
+        removed = [e for e in expected if e.gone]
+        if not expected:
+            return Balance()
+        if not reachable:
+            return Balance(written=len(written), removed=len(removed),
+                           unchecked="Logseq is not reachable")
+        asked = {e.uuid for e in expected} | {e.move[1] for e in written if e.move}
+        self._deadline = time.monotonic() + self.balance_seconds
+        try:
+            found = self._blocks_by_uuid(sorted(asked))
+        except Exception as failed:  # noqa: BLE001  reported, never raised: see above
+            return Balance(written=len(written), removed=len(removed),
+                           unchecked=f"reading the blocks back failed ({type(failed).__name__})")
+        finally:
+            self._deadline = None
+        gone, changed = [], []
+        for e in written:
+            block = found.get(e.uuid)
+            if block is None:
+                gone.append((e.uuid, e.text))
+            elif (e.hash is not None and _written_hash(block) != e.hash) \
+                    or (e.move and not self._where_moved(block, e.move, found)):
+                changed.append((e.uuid, e.text))
+        remaining = len(written) - len(gone) - len(changed)
+        changed += [(e.uuid, f"{e.text} (removed by this call, back again)" if e.text
+                     else "removed by this call, back again")
+                    for e in removed if e.uuid in found]
+        return Balance(written=len(written), remaining=remaining, gone=gone,
+                       changed=changed, removed=len(removed))
+
+    def _blocks_by_uuid(self, uuids) -> dict:
+        """uuid -> ``{"uuid", "content", "parent"}`` for each of ``uuids``
+        a block has, the parent's uuid only (a page's, at the top)."""
+        found = {}
+        for start in range(0, len(uuids), self._BALANCE_CHUNK):
+            literal = " ".join(f'#uuid "{u}"' for u in uuids[start:start + self._BALANCE_CHUNK])
+            rows = self.datascript_query(
+                "[:find (pull ?b [:block/uuid :block/content {:block/parent [:block/uuid]}])"
+                f" :where [?b :block/uuid ?u] [(contains? #{{{literal}}} ?u)]]",
+                cached=False) or []
+            for row in rows:
+                block = row[0] if isinstance(row, list) and row else row
+                if isinstance(block, dict) and block.get("uuid"):
+                    found[str(block["uuid"]).lower()] = block
+        return found
+
+    @staticmethod
+    def _where_moved(block, move, found) -> bool:
+        """Whether ``block`` still stands where ``move`` put it, by parent:
+        under ``to``, or beside it. The order among siblings is not read."""
+        place, to = move
+        parent = str((block.get("parent") or {}).get("uuid") or "").lower()
+        if place == "under":
+            return parent == to
+        target = found.get(to)
+        return target is not None and \
+            parent == str((target.get("parent") or {}).get("uuid") or "").lower()
 
     # The proofs of _METHODS, one per ``Write.proof`` name. Each gets the
     # method, the write's target and Logseq's answer, raises WriteNotVerified
@@ -733,16 +931,22 @@ class LogseqAPI:
                 if not block_text_matches(sent, read):
                     failed = _not_verified(method, target, repr(sent), repr(read))
                     break
+        # What landed, with the text read back: zipped with the texts sent,
+        # a node left out would shift every text after it.
+        kept = [(b.get("uuid"), b.get("content") or "") for b in new[:landed]]
         try:
             self._close_editor_the_batch_opened({b.get("uuid") for b in new})
         except EditorStateUnknown as unknown:
             self.writes_landed += landed
             if failed is None:
+                unknown.landed = kept
                 raise
             failed.args = (f"{failed} {unknown}",)
+            failed.landed = kept
             raise failed from unknown
         if failed is not None:
             self.writes_landed += landed
+            failed.landed = kept
             raise failed
         return [b["uuid"] for b in new]
 
@@ -1516,8 +1720,8 @@ class LogseqAPI:
         """Get user configuration including preferredDateFormat."""
         return self.call("logseq.App.getUserConfigs")
 
-    def datascript_query(self, query: str):
-        result = self.call("logseq.DB.datascriptQuery", [query])
+    def datascript_query(self, query: str, *, cached: bool = True):
+        result = self.call("logseq.DB.datascriptQuery", [query], cached=cached)
         # Logseq answers a rejected query with HTTP 200 + {"error": ...} in the
         # body; success is always a list. The check lives here and not in
         # call(): only for datalog is a dict unambiguously a failure, other

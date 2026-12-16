@@ -16,6 +16,7 @@ No type has a ``writes_landed`` field: the handler adds that from the API's
 own count, for every type alike, and a field of the same name would collide
 with it.
 """
+from dataclasses import dataclass, field
 
 
 class WriteRefused(Exception):
@@ -28,9 +29,14 @@ class WriteRefused(Exception):
 
     reason: str
 
-    def __init__(self, message: str, **fields):
+    def __init__(self, message: str, *, reason: str | None = None, balance=None, **fields):
         super().__init__(message)
         self.fields = fields    # go to the --json error object
+        # Attributes, not fields: what is in ``fields`` goes out as JSON.
+        if reason is not None:
+            self.reason = reason    # this instance's, in place of the type's
+        self.balance = balance      # the call's checked balance, when taken already
+        self.landed = ()            # (uuid, text read) of a batch's blocks that landed
 
 
 class EditorOpen(WriteRefused):
@@ -132,13 +138,99 @@ class WriteNotVerified(WriteRefused):
     reason = "write_not_verified"
 
 
-def partial_state(landed: int) -> str:
-    """What a retry would meet, from the count of writes that landed.
+class WriteReverted(WriteRefused):
+    """What the call wrote is no longer all there: Logseq dropped or changed
+    blocks after their proofs held, as it does when it reads a page file
+    again from disk. ``balance`` names them."""
+    reason = "write_reverted"
 
-    No rollback (design note "Exit status"): writes before the refusal stay,
-    and a retry of the whole command would write them again.
+
+# How many blocks a message names per list; --json carries them all.
+_LISTED = 10
+# How much of a block's text a message and --json carry.
+_TEXT_CUT = 60
+
+
+def _short(text: str) -> str:
+    line = (text or "").split("\n", 1)[0]
+    return line if len(line) <= _TEXT_CUT else line[:_TEXT_CUT - 1] + "…"
+
+
+@dataclass
+class Balance:
+    """What the blocks a call wrote hold when checked again by uuid.
+
+    ``written``: blocks the call wrote or changed, and ``remaining`` of
+    them as written. ``gone``: blocks no block has the uuid of any more;
+    ``changed``: there, but with another hash than the proof read, away from
+    where they were moved, or removed by the call and back. Both as
+    ``(uuid, text)``. ``removed``: blocks the call removed. ``unchecked``:
+    why the check could not be made, and then nothing else holds."""
+    written: int = 0
+    remaining: int = 0
+    gone: list = field(default_factory=list)
+    changed: list = field(default_factory=list)
+    removed: int = 0
+    unchecked: str | None = None
+
+    @property
+    def lost(self) -> bool:
+        return bool(self.gone or self.changed)
+
+    def fields(self) -> dict:
+        """The --json fields, complete: an agent writes the missing blocks
+        from them, and they are no longer than what it sent."""
+        if self.unchecked or not (self.written or self.changed):
+            return {}
+        return {"writes_remaining": self.remaining,
+                "writes_gone": [{"uuid": u, "text": _short(t)} for u, t in self.gone],
+                "writes_changed": [{"uuid": u, "text": _short(t)} for u, t in self.changed]}
+
+
+def _listed(blocks) -> str:
+    named = ", ".join(f'"{_short(t)}" ({u[:8]}...)' if t else f"({u[:8]}...)"
+                      for u, t in blocks[:_LISTED])
+    more = len(blocks) - _LISTED
+    return named + (f", and {more} more (see --json)" if more > 0 else "")
+
+
+def partial_state(landed: int, balance: Balance | None = None) -> str:
+    """What a retry would meet: the writes that landed, and, from
+    ``balance``, which of them are still there.
+
+    No rollback (design note "Exit status"): writes before the failure stay.
+    The balance is checked by uuid when the failure is reported, so it says
+    "checked now" and promises nothing beyond the call: Logseq can read a
+    page again from disk at any time. Without a balance (an API that keeps
+    no book, as in tests that replace it) the count alone is said.
     """
-    if landed:
+    if not landed and (balance is None or not (balance.written or balance.changed)):
+        return "Nothing was written."
+    if balance is None:
         return (f"{landed} earlier write(s) in this call landed and remain "
                 "(no rollback); check before retrying.")
-    return "Nothing was written."
+    if balance.unchecked:
+        return (f"{landed} earlier write(s) in this call landed; whether they are still "
+                f"there could not be checked: {balance.unchecked}. Read the page before "
+                "writing again.")
+    if not balance.written and not balance.changed:
+        what = "removals, still removed when checked now" if balance.removed \
+            else "pages or block ids; not checked again"
+        return f"{landed} earlier write(s) in this call landed ({what})."
+    n = balance.written
+    head = f"{n} block{'s' if n != 1 else ''} written in this call (no rollback); checked now: "
+    if not balance.lost:
+        return head + ("it is still there." if n == 1 else f"all {n} are still there.")
+    parts = [f"{balance.remaining} {'is' if balance.remaining == 1 else 'are'} still there"]
+    if balance.gone:
+        parts.append(f"{len(balance.gone)} {'is' if len(balance.gone) == 1 else 'are'} "
+                     f"not found under their uuid: {_listed(balance.gone)}")
+    text = head + ", ".join(parts) + "."
+    if balance.changed:
+        text += (f" {len(balance.changed)} {'was' if len(balance.changed) == 1 else 'were'} "
+                 f"changed since they were written: {_listed(balance.changed)}; read them "
+                 "before writing again.")
+    if balance.gone:
+        text += (" A block not found may stand under a new uuid if Logseq read the page "
+                 "again: read the page, then write only what is missing.")
+    return text
