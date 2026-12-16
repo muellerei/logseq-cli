@@ -785,7 +785,7 @@ def add_journal_block(ctx, contents, content_file, date, under_heading, upsert_h
             click.echo(f"  uuid: {uuids[0]}")
 
 
-@cli.command("add-journal-content", cls=WriteCommand, epilog="""\b
+@cli.command("add-journal-content", cls=WriteCommand, reads_content_as_outline=True, epilog="""\b
 Example:
   logseq-cli --token TOKEN add-journal-content \\
     --content "- ## Log\\n\\t- 14:30 Meeting [[Bob]]" --date $(date +%Y-%m-%d)

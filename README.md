@@ -104,6 +104,7 @@ files would not.
 | delete a block or page that `((block refs))` elsewhere point into | refuses, unless told to go ahead |
 | rename a page onto a name that already exists | refuses; Logseq would merge the two |
 | report a write that did not land as done | never; every write is proven |
+| take an option given twice and keep only the last one | refuses; several blocks go in one call with `--tree`, several journal lines with `--content` repeated in `add-journal-block` |
 | show a change before making it | does it: `--dry-run` on every command that writes (not under `read_only`, below) |
 | write when it was told to only read | refuses: `[safety] read_only = true` switches every write off, before the first request |
 | change a block you edited after your agent read it | refuses when the agent passes what it read (`--expect-hash`); `[safety] require_preconditions` makes that mandatory, see [docs/safety.md](docs/safety.md#requiring-a-precondition) |

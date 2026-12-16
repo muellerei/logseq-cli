@@ -1,6 +1,9 @@
-"""A write's text from the command line: --content, --content-file, --tree.
+"""What the command line may hand a command, and a write's text from it.
 
-The commands that take a block's text share these, so that wherever they are
+Every command parses through :class:`StrictCommand`, and the group through
+:class:`StrictGroup`: an option that takes one value may be given once, and a
+flag one way. The commands that take a block's text (--content,
+--content-file, --tree) share the readers below, so that wherever they are
 used an empty ``--content``, an unreadable file or malformed tree JSON is
 refused the same way, with ``click.BadParameter`` and before any write. Nothing here talks to
 Logseq, so all of it is tested without a mock; the layering tests keep it that
@@ -9,6 +12,7 @@ way (ADR 0003).
 
 import sys
 import json
+from collections import Counter
 from pathlib import Path
 
 import click
@@ -142,3 +146,117 @@ def content_or_file(content, content_file, *, required=True):
     if content is not None:
         raise click.UsageError("Specify either --content or --content-file, not both.")
     return read_content_file(content_file)
+
+
+class StrictCommand(click.Command):
+    """A command whose single-value options may be given once.
+
+    click keeps the last of two values without a word (8.5, measured):
+    ``insert-block --content A --content B`` wrote B alone and exited 0.
+    :func:`refuse_repeated_options` turns that into a usage error before the
+    command runs. The group hands this class to every ``@cli.command``;
+    ``WriteCommand`` inherits it, since a ``cls=`` would otherwise go around it.
+
+    ``reads_content_as_outline`` marks a command that reads ``--content`` as an
+    outline of blocks, so the refusal of a second ``--content`` can say how
+    several blocks go into one call. A test holds the mark against the commands
+    that call ``parse_hierarchical_content``.
+    """
+
+    def __init__(self, *args, reads_content_as_outline=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.reads_content_as_outline = reads_content_as_outline
+
+    def parse_args(self, ctx, args):
+        refuse_repeated_options(self, ctx, args)
+        return super().parse_args(ctx, args)
+
+
+class StrictGroup(click.Group):
+    """The group: its own options checked like a command's, and every
+    command registered on it a :class:`StrictCommand`."""
+
+    command_class = StrictCommand
+
+    def parse_args(self, ctx, args):
+        refuse_repeated_options(self, ctx, args)
+        return super().parse_args(ctx, args)
+
+
+def refuse_repeated_options(command, ctx, args):
+    """Raise ``click.UsageError`` when ``args`` give a single-value option twice.
+
+    Refused: an option that takes a value, given more than once under any of
+    its names, the same value or not; and a flag given both ways
+    (``--create --no-create``). Allowed: the same flag twice in one direction,
+    which loses nothing and is what a wrapper appending ``"$@"`` produces;
+    options with ``multiple`` or ``count``. Only the command line counts, not
+    the environment or a default.
+
+    The count comes from click's own parser, so a value that looks like an
+    option is a value. A parse error in this first pass (an unknown option, a
+    missing value) is the one click raises in its own pass, with the same
+    message. ``--help`` and ``--version`` are eager and come out of that pass
+    mid-list: when one was given, nothing is checked, so they go first. Shell
+    completion parses resiliently and is left alone.
+    """
+    if ctx.resilient_parsing:
+        return
+    _opts, rest, order = command.make_parser(ctx).parse_args(args=list(args))
+    if any(p.is_eager for p in order):
+        return
+    counts = Counter(p for p in order
+                     if isinstance(p, click.Option) and not p.multiple and not p.count)
+    # A group's parser stops at the command's name: what follows is the
+    # command's, and an option of the same name there is not the group's.
+    seen = list(args)[:len(args) - len(rest)] if isinstance(command, click.Group) else list(args)
+    for param, n in counts.items():
+        if n < 2:
+            continue
+        names = _names_given(param, seen)
+        both_ways = (set(names) & set(param.opts)) and (set(names) & set(param.secondary_opts))
+        if not param.is_flag or both_ways:
+            raise click.UsageError(_repeated_text(command, param, n, names), ctx=ctx)
+
+
+def _names_given(param, args):
+    """The names ``param`` came under in ``args``, in order, each once.
+
+    A token equal to a name, or ``name=value``; nothing after ``--``. Never a
+    prefix match: ``--content-file`` is not ``--content``. Only for the
+    message and for telling a flag's two directions apart; the count is the
+    parser's. A value that is literally ``--no-x`` beside two ``--x`` would
+    read as both ways; accepted, since nobody writes that.
+    """
+    names = param.opts + param.secondary_opts
+    out = []
+    for token in args:
+        if token == "--":
+            break
+        for name in names:
+            if (token == name or token.startswith(name + "=")) and name not in out:
+                out.append(name)
+    return out
+
+
+def _repeated_text(command, param, n, names):
+    label = "/".join(param.opts + param.secondary_opts)
+    given_as = f" (as {', '.join(names)})" if len(param.opts + param.secondary_opts) > 1 else ""
+    if param.is_flag:
+        return f"{label} was given both ways{given_as}; give one."
+    text = f"{label} was given {n} times{given_as}; it takes one value."
+    hint = _several_blocks_hint(command) if "--content" in param.opts else None
+    return f"{text} {hint}" if hint else text
+
+
+def _several_blocks_hint(command):
+    """How several blocks go into one call, by what the command can take.
+
+    ``--tree`` first: it is the explicit way and needs no indentation rule,
+    even where ``--content`` is read as an outline too (``insert-block``).
+    """
+    if any("--tree" in p.opts for p in command.params):
+        return "To write several blocks, pass them as --tree, one line each."
+    if command.reads_content_as_outline:
+        return 'Put several blocks into one --content, one "- " line each.'
+    return None

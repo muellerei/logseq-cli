@@ -20,6 +20,7 @@ from pathlib import Path
 import click
 
 from logseq_cli.api import LogseqAPI, InvalidPortError
+from logseq_cli.cliinput import StrictGroup
 from logseq_cli.safety import flag_key
 
 
@@ -45,7 +46,7 @@ def resolve_version() -> str:
         return "unknown"
 
 
-@click.group()
+@click.group(cls=StrictGroup)
 @click.version_option(version=resolve_version(), prog_name="logseq-cli")
 @click.option("--host", default=None, help="Logseq API host (default: 127.0.0.1)")
 @click.option("--port", default=None, help="Logseq API port (default: 12315)")

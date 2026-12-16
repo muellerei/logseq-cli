@@ -66,6 +66,15 @@ logseq-cli get-page --page "My Page"
 logseq-cli get-page --name "My Page"   # equivalent
 ```
 
+An option that takes one value is given once per call, under either of its
+names: `create-page --page X --name Y` is refused, as are `insert-block
+--content A --content B` and a flag given both ways (`--create --no-create`).
+The call exits non-zero with a usage error before any request, so nothing is
+written. The options the tables call repeatable take several values (`--page`
+on `get-page` and `get-backlinks`, `add-journal-block --content`, `--property`,
+`move-block --id`), and the same flag twice (`--json --json`) is fine. Several
+blocks go into one call with `insert-block --tree`, one line each.
+
 ### Page aliases
 
 A page name means the page Logseq would open for it. An alias from a page's

@@ -624,7 +624,7 @@ def create_page(ctx, page, content, as_json, dry_run):
         if content:
             click.echo(f"Added content: {content[:60]}{'...' if len(content) > 60 else ''}")
 
-@cli.command("add-note-content", cls=WriteCommand, epilog="""\b
+@cli.command("add-note-content", cls=WriteCommand, reads_content_as_outline=True, epilog="""\b
 Examples:
   logseq-cli --token TOKEN add-note-content --page "Alice" --content "Body text"
   logseq-cli --token TOKEN add-note-content --page "Project Alpha" \\
