@@ -24,11 +24,12 @@ from logseq_cli.outlinetext import (
 )
 from logseq_cli.pagenames import PageToWrite
 from logseq_cli.writerefused import (
+    BlockChanged,
+    BlockNotFound,
     DuplicateSource,
     SourceInSource,
     WriteNotVerified,
     WriteRefused,
-    partial_state,
 )
 
 
@@ -283,22 +284,21 @@ def insert_block_tree_batched(api, tree: list, parent_uuid: str) -> list:
     last existing child with ``sibling: true``. With no children yet, the parent
     itself is the anchor.
 
-    Returns the new UUIDs in DFS pre-order. Raises ``ClickException`` for a
-    parent that is not there, before the batch is written, naming what the
-    call wrote before (the page, the heading, the parent block of a tree that
-    went block by block); the API method raises WriteNotVerified for a batch
-    that did not land in full.
+    Returns the new UUIDs in DFS pre-order. Raises BlockNotFound for a
+    parent that is not there, before the batch is written; the error handler
+    adds what the call wrote before (the page, the heading, the parent block
+    of a tree that went block by block). The API method raises
+    WriteNotVerified for a batch that did not land in full.
     """
     if not tree:
         return []
 
     before = api.get_block(parent_uuid, include_children=True)
     if not before:
-        raise click.ClickException(
+        raise BlockNotFound(
             f"Cannot insert: block {parent_uuid[:8]}... not found "
-            "(the target UUID does not exist, or the page is not loaded). "
-            f"{partial_state(api.writes_landed)}"
-        )
+            "(the target UUID does not exist, or the page is not loaded).",
+            id=parent_uuid)
     existing = [c for c in (before.get("children") or []) if isinstance(c, dict)]
 
     if existing and existing[-1].get("uuid"):
@@ -363,10 +363,12 @@ def insert_tree_keeping_ids(api, tree: list, where: str, target: str) -> list:
     :func:`check_block_ids` before: insertBatchBlock would give a real
     block's uuid to a second block without a word (measured).
 
-    Returns the new uuids in DFS pre-order. Raises ``ClickException`` when the
-    target is missing, before anything is written, and WriteNotVerified when
-    the blocks landed under other ids or elsewhere; what landed earlier in the
-    call, the error handler reports from ``api.writes_landed``.
+    Returns the new uuids in DFS pre-order. Raises BlockNotFound when the
+    target is missing and BlockChanged when the page does not show it as read
+    (it changed between the two reads, as when Logseq reads the page again),
+    both before anything is written, and WriteNotVerified when the blocks
+    landed under other ids or elsewhere; what landed earlier in the call, the
+    error handler reports.
     """
     if not tree:
         return []
@@ -384,17 +386,17 @@ def insert_tree_keeping_ids(api, tree: list, where: str, target: str) -> list:
         block = api.get_block(target, include_children=False)
         page = api.get_page((block or {}).get("page", {}).get("id")) if block else None
         if not page:
-            raise click.ClickException(
+            raise BlockNotFound(
                 f"Cannot insert: block {target[:8]}... not found (the uuid does not "
-                f"exist, or its page is not loaded). {partial_state(api.writes_landed)}")
+                "exist, or its page is not loaded).", id=target)
         page_name = page.get("originalName") or page.get("name")
 
     before_tree = api.get_page_blocks_tree(page_name) or []
     index = page_blocks_by_uuid(before_tree)
     if where != "page_end" and target not in index:
-        raise click.ClickException(
-            f"Cannot insert: block {target[:8]}... is not on '{page_name}' as read. "
-            f"{partial_state(api.writes_landed)}")
+        raise BlockChanged(
+            f"Cannot insert: block {target[:8]}... is not on '{page_name}' as read; "
+            "read it again and decide again.", block=target)
 
     opts = {"keepUUID": True}
     stand_in = None
@@ -502,13 +504,13 @@ def check_move(api, src_uuid: str, target_uuid: str) -> None:
     if src_uuid == target_uuid:
         raise click.ClickException("Source and target are the same block.")
 
+    # Missing blocks as insert-block names them (block_not_found); the error
+    # handler says what the call wrote before, so no "Nothing was moved" here.
     source = api.get_block(src_uuid, include_children=True)
     if not source:
-        raise click.ClickException(
-            f"Source block {src_uuid[:8]}... not found. Nothing was moved.")
+        raise BlockNotFound(f"Source block {src_uuid[:8]}... not found.", id=src_uuid)
     if not api.get_block(target_uuid, include_children=False):
-        raise click.ClickException(
-            f"Target block {target_uuid[:8]}... not found. Nothing was moved.")
+        raise BlockNotFound(f"Target block {target_uuid[:8]}... not found.", id=target_uuid)
     if target_uuid in collect_child_uuids(source):
         raise click.ClickException(
             f"Target {target_uuid[:8]}... lies inside the subtree of "

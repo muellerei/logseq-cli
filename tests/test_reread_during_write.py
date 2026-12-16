@@ -274,3 +274,43 @@ class TestTheMessage:
         text = partial_state(2, Balance(written=2, remaining=1, gone=[("u" * 36, "a")]))
         assert "read the page, then write only what is missing" in text
         assert "write again" not in text.replace("before writing again", "")
+
+
+# --- refusals that came as text without a reason ----------------------------------
+
+MISSING = "5f0c7a8e-1b2d-4c3e-9f4a-6b7c8d9e0f1a"
+
+
+def _cli(*args):
+    return split_runner().invoke(cli, ["--token", "t", *args, "--json"])
+
+
+class TestEveryRefusalHasAReason:
+    def test_insert_under_a_block_that_is_not_there(self, monkeypatch):
+        LogseqHttpDouble.installed(monkeypatch, {"Notes": ["anchor"]})
+        r = _cli("insert-block", "--after", MISSING, "--tree", "- a\n- b", "--keep-ids")
+        error = json.loads(r.stderr)
+        assert (error["reason"], error["id"]) == ("block_not_found", MISSING)
+        assert error["error"].endswith("Nothing was written.")
+
+    @pytest.mark.parametrize("which", ["source", "target"])
+    def test_a_move_names_a_missing_block_as_insert_does(self, monkeypatch, which):
+        double = LogseqHttpDouble.installed(monkeypatch, {"Notes": ["a"]})
+        a = double.uuid_of("a")
+        src, to = (MISSING, a) if which == "source" else (a, MISSING)
+        r = _cli("move-block", "--id", src, "--under", to)
+        error = json.loads(r.stderr)
+        assert (error["reason"], error["id"]) == ("block_not_found", MISSING)
+        assert "Nothing was moved" not in error["error"]
+
+    def test_replace_text_keeps_its_reason_and_adds_the_balance(self, monkeypatch):
+        double = LogseqHttpDouble.installed(monkeypatch, {"Notes": ["old one", "old two"]},
+                                            modes={"updateBlock": "error"}, from_call=2)
+        r = _cli("replace-text", "--page", "Notes", "--find", "old", "--replace", "new")
+        assert r.exit_code == 1
+        assert json.loads(r.stdout)["replacements"] == 1      # the report, first
+        error = json.loads(r.stderr)
+        assert error["reason"] == "logseq_error"
+        assert list(error["failed"]) == [double.uuid_of("old two")]
+        assert error["failed_reasons"] == {double.uuid_of("old two"): "logseq_error"}
+        assert error["writes_remaining"] == 1 and error["writes_landed"] == 1
