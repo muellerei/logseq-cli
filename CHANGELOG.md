@@ -10,6 +10,15 @@ file carries most of the reasoning behind the tool.
 
 ## [Unreleased]
 
+### Added
+
+- `write_reverted`: blocks this call wrote and proved are gone or changed,
+  because Logseq read the page file again from disk and dropped them (#156).
+  A failure after writes carries `writes_remaining`, `writes_gone` and
+  `writes_changed` (each block with `uuid` and its text cut to 60
+  characters) next to `writes_landed`, read back by uuid when the failure is
+  reported.
+
 ### Changed
 
 - An option that takes one value, given twice, is refused with a usage
@@ -28,6 +37,55 @@ file carries most of the reasoning behind the tool.
   wrapper appending `"$@"` produces), the repeatable options, `--help` and
   `--version`. The suite, run with the check in front, had no test that
   relied on the last value winning.
+- A call that wrote through two or more write requests checks at its end, by
+  uuid, that what it wrote is still there, and exits with an error
+  (`write_reverted`) when a block is gone or changed; the message says that
+  uuids in the output printed before no longer hold (#156). The check is one
+  query per 100 blocks, about 20 ms each against Logseq 0.10.15 (measured,
+  1 to 300 blocks), and a call with one write request, a dry run or a read
+  sends none.
+- An anchor the caller named that is gone by the time of the write gives
+  `block_not_found`, as the dry run already did; before, the run said
+  `write_not_verified`, "no block uuid in the answer" (#156).
+- The insert refusals for a parent or target that is missing, and the move
+  refusals for a missing source or target, come as `block_not_found` with
+  `id`, and "is not on ... as read" as `block_changed`, each as a JSON object
+  under `--json`. Before, they were plain `Error:` lines without a reason, and
+  `move-block` and `copy-block` said "Block not found." without one (#156).
+
+### Fixed
+
+- A failure after writes said "N earlier write(s) in this call landed and
+  remain" from a count of writes that had been proven at the time. When
+  Logseq read the page file again in the middle of the call, some of them
+  were gone: in use, a tree written block by block stopped and the message
+  counted blocks that no longer existed, and an agent that trusted it would
+  have gone on behind them. The message now says what reading the blocks back
+  found, names each block that is gone or changed with its text, and advises
+  to read the page before writing what is missing (#156). Measured against
+  Logseq 0.10.15 by giving a probe page an older file state while 120 blocks
+  were written one by one: the call stopped with `write_reverted`, 79 blocks
+  written, 23 still there and 56 gone, and reading the page showed 23.
+- A write whose anchor this call had written, and which Logseq had dropped,
+  was reported as "did not show in Logseq", which reads as written but not
+  visible. Logseq answers such a write with null and writes nothing; it is
+  `write_reverted` now (#156).
+- A call could exit 0 with blocks missing: when the page was read again
+  between two writes and the next anchor survived, every write landed and
+  was proven, and the blocks written before the read were gone. The check at
+  the end of the call catches it (#156).
+- `copy-block --remove` deleted the source once the copy had been proven. If
+  the copy was dropped in between, the source was the last version. A
+  removal after writes of the same call now reads those writes back first
+  and removes nothing when one is gone; the same holds for the old children
+  of a section that `add-journal-block --upsert-heading` replaces and for the
+  empty stand-in block an insert into an empty page uses (#156).
+- The 0.15.0 entry measured that "a page file Logseq reads again keeps its
+  blocks' uuids". Measured again on 0.10.15: it holds for the blocks the
+  file still holds, all 30 of 30 kept theirs. Blocks a call had written stood
+  under new uuids after such a read in use, which could not be reproduced, so
+  a block not found under its uuid is reported as one that may stand under a
+  new one.
 
 ## [0.19.0] - 2026-11-14
 

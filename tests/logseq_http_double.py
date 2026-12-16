@@ -20,8 +20,18 @@ Switches, all on the instance:
   catch, ``insertBlock`` and ``createPage`` included. ``error`` answers an
   error object. ``misplace`` (``moveBlock`` only; elsewhere it executes)
   puts a ``children: true`` move where Logseq does not, as the last child:
-  a move that lands, but in the wrong place. With ``from_call`` the first
-  k-1 calls still execute.
+  a move that lands, but in the wrong place. ``partial``
+  (``insertBatchBlock`` only) writes the batch without its last top-level
+  node, a batch that landed in part. Not seen in use; it stands for a batch
+  Logseq answers ``null`` to after writing some of it. With ``from_call``
+  the first k-1 calls still execute.
+* ``on_write(n, callback, phase=...)``: run ``callback`` at the n-th write
+  request, before it is applied or after. With ``revert_to(snapshot)`` that
+  is Logseq reading a page file again from disk in the middle of a call.
+* ``balance_query_fails``: ``None``, ``"error"`` or ``"timeout"`` for the
+  query that asks for blocks by uuid (``LogseqAPI.balance``).
+* ``on_balance_query(callback)``: run ``callback`` once, right before that
+  query is answered: a page read again after the last write's proof.
 * ``editing``: the uuid of the block open in the editor, or ``None``.
 * ``blocks_without_content``: block answers leave ``content`` out. Not a
   form Logseq was seen to answer; it stands for a hash that cannot be taken.
@@ -55,7 +65,7 @@ WRITES = frozenset({
     "updateBlock", "removeBlock", "upsertBlockProperty", "removeBlockProperty",
     "insertBatchBlock", "moveBlock", "setBlocksId",
 })
-MODES = ("execute", "noop", "error", "misplace")
+MODES = ("execute", "noop", "error", "misplace", "partial")
 CHECK_EDITING_FORMS = ("raw", "json", "empty", "error", "ok1", "timeout")
 
 # These four check the uuid before anything else, in every mode.
@@ -339,6 +349,10 @@ class LogseqHttpDouble:
         self._opening = None        # [uuid, checks left] of a batch's block
         self._modes = {}            # method -> (mode, from_call)
         self._calls = {}            # method -> write calls counted so far
+        self._writes_seen = 0       # write requests of any method so far
+        self._write_hooks = {}      # n -> [(phase, callback)] at the n-th write
+        self.balance_query_fails = None   # None, "error" or "timeout"
+        self._before_balance_query = []   # callbacks, once each
         self._next_id = 100
         self._next_uuid = 0
         self._handlers = {
@@ -401,6 +415,38 @@ class LogseqHttpDouble:
         if phase not in ("before", "after"):
             raise ValueError(f"phase must be before or after, not {phase!r}")
         self._next_write = (phase, callback)
+
+    def on_write(self, n: int, callback, *, phase: str = "before"):
+        """Run ``callback`` once, at the ``n``-th write request of the call,
+        counted over every write method from 1: ``before`` it is applied, or
+        ``after`` it was applied and before it is answered. With
+        :meth:`revert_to` this is Logseq reading a page file again from disk
+        between two writes of one call."""
+        if phase not in ("before", "after"):
+            raise ValueError(f"phase must be before or after, not {phase!r}")
+        self._write_hooks.setdefault(n, []).append((phase, callback))
+
+    def on_balance_query(self, callback):
+        """Run ``callback`` once, before the next query for blocks by uuid is
+        answered: Logseq reading a page again after the call's last proof
+        and before it checks what it wrote."""
+        self._before_balance_query.append(callback)
+
+    def revert_to(self, snapshot, *, new_uuids: bool = False):
+        """Logseq reads the page files again from disk, holding the state of
+        ``snapshot`` (from :meth:`snapshot`): what was written since is gone.
+
+        With ``new_uuids`` every block whose text has no ``id::`` line comes
+        back under a new uuid. The file names no uuid for such a block, and
+        on 2026-12-16 blocks a call had written stood under new uuids after
+        such a read; which blocks keep theirs was not measured, so this is
+        the far end of what can happen."""
+        self.pages, self.placeholders = copy.deepcopy(snapshot)
+        if new_uuids:
+            for page in self.pages:
+                for node in self._walk(page["blocks"]):
+                    if not re.search(r"(?m)^[ \t]*id:: ", node["content"]):
+                        node["uuid"] = self._fresh_uuid()
 
     def show_page(self, name):
         """Put the page on screen: Logseq then opens an inserted block."""
@@ -660,8 +706,14 @@ class LogseqHttpDouble:
                 # In every mode.
                 return self._answer({"error": f"{args[0] if args else None} is not a valid UUID string."})
             self._calls[short] = self._calls.get(short, 0) + 1
+            self._writes_seen += 1
+            hooks = self._write_hooks.pop(self._writes_seen, [])
+            for phase, callback in hooks:
+                if phase == "before":
+                    callback()
+            after = [cb for phase, cb in hooks if phase == "after"]
             mode, from_call = self._modes.get(short, ("execute", 1))
-            if mode not in ("execute", "misplace") and self._calls[short] >= from_call:
+            if mode not in ("execute", "misplace", "partial") and self._calls[short] >= from_call:
                 if mode == "noop":
                     # Logseq's answer to a write that did not happen: null.
                     return self._answer(None)
@@ -674,6 +726,8 @@ class LogseqHttpDouble:
         value = handler(args)
         if hook and hook[0] == "after":
             hook[1]()
+        for callback in (after if short in WRITES else []):
+            callback()
         return self._answer(value)
 
     @staticmethod
@@ -771,6 +825,8 @@ class LogseqHttpDouble:
         """The queries the writing commands send (grep datascript_query
         logseq_cli/). Any other raises, so a missing form shows at once."""
         query = args[0]
+        if "{:block/parent [:block/uuid]}" in query:
+            return self._blocks_by_uuid(query)
         if ":block/properties-text-values" in query:
             return self._pull_properties(query)
         if ":block/alias" in query:
@@ -785,6 +841,32 @@ class LogseqHttpDouble:
             return self._content_search(query)
         self.unanswered.append(query)
         raise NotImplementedError(f"datascriptQuery not modelled by the double: {query}")
+
+    def _blocks_by_uuid(self, query):
+        """LogseqAPI.balance: per block among the uuids asked for, a pull of
+        its uuid, its text and its parent's uuid (the page's, for a block at
+        the top of a page); a uuid no block has gives no row. The form of
+        the pull's keys follows the other pulls modelled here; not measured
+        for this query itself."""
+        hooks, self._before_balance_query = self._before_balance_query, []
+        for callback in hooks:
+            callback()
+        if self.balance_query_fails == "timeout":
+            raise requests.exceptions.Timeout("datascriptQuery timed out (double)")
+        if self.balance_query_fails == "error":
+            return {"error": "query failed (double)"}
+        asked = {u.lower() for u in re.findall(r'#uuid "([^"]+)"', query)}
+        rows = []
+
+        def walk(page, nodes, parent):
+            for n in nodes:
+                if n["uuid"] in asked:
+                    rows.append([{"uuid": n["uuid"], "content": n["content"],
+                                  "parent": {"uuid": parent["uuid"] if parent else page["uuid"]}}])
+                walk(page, n["children"], n)
+        for page in self.pages:
+            walk(page, page["blocks"], None)
+        return rows
 
     def _pull_properties(self, query):
         """blockprops.stored_properties: stored keys, parsed values and texts
@@ -1065,6 +1147,9 @@ class LogseqHttpDouble:
                 target, at, headless = siblings, i, parent is None and i == 0
             else:
                 target, at, headless = siblings, i + 1, False
+        mode, from_call = self._modes.get("insertBatchBlock", ("execute", 1))
+        if mode == "partial" and self._calls.get("insertBatchBlock", 0) >= from_call:
+            batch = batch[:-1]
         nodes = [self._build(n, keep=keep, strip_ids=not keep, prefix="* " if headless else "")
                  for n in batch]
         target[at:at] = nodes

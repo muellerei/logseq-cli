@@ -248,7 +248,7 @@ class TestTheWriteIsProven:
         error = json.loads(result.stderr)
         assert (error["reason"], error["method"]) == ("write_not_verified", "insertBatchBlock")
         assert error["writes_landed"] == 1
-        assert "1 earlier write(s) in this call landed" in error["error"]
+        assert "1 block written in this call" in error["error"]
         assert double.tree("2026-01-05, Monday") == [("## Log", [("earlier entry", []), ("first", [])])]
 
 

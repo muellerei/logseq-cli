@@ -941,3 +941,76 @@ def test_insert_block_command_end_to_end(double):
     assert r.exit_code == 0, r.output + r.stderr
     assert double.tree("Probe Page") == [("first", []), ("written through", [])]
     assert "logseq.Editor.appendBlockInPage" in [m for m, _ in double.writes()]
+
+
+# --- a page read again from disk in the middle of a call ------------------------
+
+BALANCE_PULL = "[:find (pull ?b [:block/uuid :block/content {:block/parent [:block/uuid]}])"
+
+
+def _ask_blocks(double, *uuids):
+    literal = " ".join(f'#uuid "{u}"' for u in uuids)
+    return answer(double, "logseq.DB.datascriptQuery",
+                  f"{BALANCE_PULL} :where [?b :block/uuid ?u] [(contains? #{{{literal}}} ?u)]]")
+
+
+class TestReadAgain:
+    def test_revert_to_drops_what_was_written_since(self, double):
+        double.add_page("Notes", ["first"])
+        before = double.snapshot()
+        parent = double.uuid_of("first")
+        rpc(double, "insertBlock", parent, "second", {"sibling": True})
+        double.revert_to(before)
+        assert double.tree("Notes") == [("first", [])]
+        assert double.uuid_of("first") == parent
+
+    def test_new_uuids_for_blocks_the_file_does_not_name(self, double):
+        named = "6650d3a4-1b2c-4d5e-8f90-0a1b2c3d4e5f"
+        double.add_page("Notes", ["plain", {"content": f"named\nid:: {named}", "uuid": named}])
+        plain = double.uuid_of("plain")
+        before = double.snapshot()
+        double.revert_to(before, new_uuids=True)
+        assert double.uuid_of("plain") != plain
+        assert double.uuid_of(f"named\nid:: {named}") == named
+
+    def test_a_hook_runs_before_the_nth_write(self, double):
+        double.add_page("Notes", ["first"])
+        before = double.snapshot()
+        double.on_write(2, lambda: double.revert_to(before))
+        written = answer(double, "insertBlock", double.uuid_of("first"), "a", {"sibling": True})
+        # The second write's anchor is the block the first one wrote, gone by
+        # then: Logseq answers null and writes nothing.
+        assert answer(double, "insertBlock", written["uuid"], "b", {"sibling": True}) is None
+        assert double.tree("Notes") == [("first", [])]
+
+    def test_a_hook_after_the_write_runs_before_the_answer(self, double):
+        double.add_page("Notes", ["first"])
+        seen = []
+        double.on_write(1, lambda: seen.append(double.tree("Notes")), phase="after")
+        rpc(double, "insertBlock", double.uuid_of("first"), "a", {"sibling": True})
+        assert seen == [[("first", []), ("a", [])]]
+
+    def test_a_partial_batch_leaves_out_its_last_node(self, double):
+        double.add_page("Notes", ["first"])
+        double.set_mode("insertBatchBlock", "partial")
+        assert answer(double, "insertBatchBlock", double.uuid_of("first"),
+                      [{"content": "a"}, {"content": "b"}], {"sibling": True}) is None
+        assert double.tree("Notes") == [("first", []), ("a", [])]
+
+
+class TestBlocksByUuid:
+    def test_rows_carry_uuid_text_and_parent(self, double):
+        page = double.add_page("Notes", [{"content": "top", "children": ["child"]}])
+        top, child = double.uuid_of("top"), double.uuid_of("child")
+        rows = _ask_blocks(double, top, child, UNKNOWN)
+        assert sorted(rows, key=lambda r: r[0]["content"]) == [
+            [{"uuid": child, "content": "child", "parent": {"uuid": top}}],
+            [{"uuid": top, "content": "top", "parent": {"uuid": page["uuid"]}}],
+        ]
+
+    def test_the_query_can_fail(self, double):
+        double.balance_query_fails = "error"
+        assert "error" in _ask_blocks(double, UNKNOWN)
+        double.balance_query_fails = "timeout"
+        with pytest.raises(requests.exceptions.Timeout):
+            _ask_blocks(double, UNKNOWN)

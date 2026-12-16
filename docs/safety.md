@@ -68,6 +68,12 @@ its name) stderr holds one object:
 `source` lists what switched writes off (`config`, `env`, `flag`);
 `config_path` is `null` when no config file was found.
 
+A refusal that comes after writes of the same call landed has a count in
+`writes_landed` above zero, and next to it what reading those blocks back by
+uuid found: `writes_remaining`, and `writes_gone` and `writes_changed` with
+the `uuid` and `text` of each block
+([AGENTS.md](../AGENTS.md#8-a-write-refused-or-not-proven)).
+
 What the switch covers:
 
 - Every command that writes refuses, **`--dry-run` included**. A preview that
@@ -165,6 +171,10 @@ way.
   error names it in `copied_id`. A root placed before the empty blocks at the
   end of a page (`keep_empty_blocks_last`) that lands while the step after it
   fails is not named; `writes_landed` says that something did.
+- **A copy that is gone is not completed by a delete.** Before the source
+  is removed, the blocks the copy wrote are read back by uuid; if Logseq read
+  the target page again and dropped some, nothing is removed and the error
+  is `write_reverted`.
 - **A ref set during a copy is not seen.** `copy-block --remove` looks for
   `((block-refs))` into the source before it copies; one added while the copy
   runs points at nothing after the move. Nothing is lost, but the ref dangles.

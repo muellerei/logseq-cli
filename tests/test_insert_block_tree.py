@@ -5,7 +5,6 @@ from unittest.mock import MagicMock, patch
 
 from click.testing import CliRunner
 
-import click
 import pytest
 
 from logseq_cli.cli import cli
@@ -15,7 +14,7 @@ from logseq_cli.outlinetext import (
     normalize_indentation,
     parse_hierarchical_content,
 )
-from logseq_cli.api import LogseqAPI, WriteNotVerified, _block_uuid_from_result
+from logseq_cli.api import BlockNotFound, LogseqAPI, WriteNotVerified, _block_uuid_from_result
 from logseq_cli.strictinsert import (
     insert_block_tree_as_siblings,
     insert_block_tree_batched,
@@ -719,22 +718,26 @@ class TestAMissingParentSaysWhatLanded:
     after writes of the same call: the journal or page created first, the
     heading written, a parent block written by the per-block path whose
     children then go as one batch. "Nothing was written" was said whatever
-    had landed; the count is the API's."""
+    had landed. The refusal is BlockNotFound now, and the error handler adds
+    what landed, as for every refusal."""
 
     TREE = [{"content": "a", "children": []}, {"content": "b", "children": []}]
+    PARENT = "6d0f1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
 
-    def _refusal(self, landed):
-        api = MagicMock(writes_landed=landed)
+    def test_the_refusal_names_the_block_and_is_typed(self):
+        api = MagicMock(writes_landed=2)
         api.get_block.return_value = None
-        with pytest.raises(click.ClickException) as caught:
-            insert_block_tree_batched(api, self.TREE, "6d0f1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b")
+        with pytest.raises(BlockNotFound) as caught:
+            insert_block_tree_batched(api, self.TREE, self.PARENT)
         api.insert_batch_block.assert_not_called()
-        return caught.value.message
+        assert caught.value.fields == {"id": self.PARENT}
+        assert "6d0f1a2b... not found" in str(caught.value)
 
-    def test_after_writes_that_landed(self):
-        message = self._refusal(2)
-        assert "2 earlier write(s) in this call landed and remain" in message
-        assert "Nothing was written" not in message
-
-    def test_before_any_write(self):
-        assert self._refusal(0).endswith("Nothing was written.")
+    def test_after_writes_that_landed_the_handler_says_what_landed(self, monkeypatch):
+        double = LogseqHttpDouble.installed(monkeypatch, {"Notes": ["anchor"]})
+        api = LogseqAPI(token="t")
+        api.insert_block(double.uuid_of("anchor"), "written first", {"sibling": True})
+        with pytest.raises(BlockNotFound):
+            insert_block_tree_batched(api, self.TREE, self.PARENT)
+        assert (api.writes_landed, api.expecting_writes) == (1, 1)
+        assert double.sent("insertBatchBlock") == []

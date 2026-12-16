@@ -451,7 +451,7 @@ def test_copy_block_remove_open_source_reports_landed_copies(double):
     assert error["reason"] == "open_in_editor"
     assert error["block"] == parent
     assert error["writes_landed"] == 2
-    assert "2 earlier write(s) in this call landed and remain" in error["error"]
+    assert "2 blocks written in this call (no rollback); checked now: all 2 are still there." in error["error"]
     copy = next(p for p in double.pages if p["name"] == "Other Page")["blocks"][-1]["uuid"]
     assert error["copied_id"] == copy
     assert f"The copy is {copy}." in error["error"]
@@ -657,7 +657,7 @@ def test_batch_that_landed_counts_when_the_editor_cannot_be_asked(double, form):
     assert error["writes_landed"] == 2
     assert "Nothing was written" not in error["error"]
     assert "not sent" not in error["error"]
-    assert "2 earlier write(s)" in error["error"]
+    assert "2 blocks written in this call" in error["error"]
     assert double.uuid_of("x1") and double.uuid_of("x2")
 
 

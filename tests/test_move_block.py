@@ -181,6 +181,8 @@ class _Graph:
         self.pages = {}
         self.nodes = {}  # uuid -> {"id", "uuid", "page", "children": [uuids]}
         self.next_id = 100
+        # As LogseqAPI counts them; a refusal reports the count.
+        self.writes_landed = 0
         for name, roots in pages.items():
             pid = self._id()
             self.page_ids[name] = pid

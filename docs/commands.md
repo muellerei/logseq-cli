@@ -276,7 +276,22 @@ logseq-cli get-journal-summary --range "this week" --no-content
 # 5. Errors go to stderr, never stdout; under --json mostly as a JSON object,
 #    some as a plain "Error:" line, so rely on the exit status
 logseq-cli get-properties --page "Missing Page" --json 2>err.json
+
+# 6. A write that fails after others of the same call landed says, read back
+#    by uuid, what is still there and what is gone or changed
+logseq-cli insert-block --child-of "$UUID" --tree-file outline.md --json
+#   {"error": "insertBlock: block 6a76533f... this call had written is gone, ...
+#    3 blocks written in this call (no rollback); checked now: 1 is still there,
+#    2 are not found under their uuid: ...", "reason": "write_reverted",
+#    "writes_landed": 3, "writes_remaining": 1,
+#    "writes_gone": [{"uuid": "...", "text": "..."}, ...], "writes_changed": []}
+#   non-zero exit
 ```
+
+A call that wrote through two or more write requests checks at its end, by
+uuid, that what it wrote is still there, and fails with `write_reverted`
+otherwise; a removal after writes checks first and removes nothing then. The
+fields and what to do are in [AGENTS.md](../AGENTS.md#8-a-write-refused-or-not-proven).
 
 ## Bounding a read
 

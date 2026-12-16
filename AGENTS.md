@@ -16,7 +16,7 @@ What makes it scriptable:
   `--json` as a JSON object, a write refused or not proven always with a
   `reason` (see "A Write Refused or Not Proven"). Some come as a plain
   `Error:` line instead: errors from the command line itself and some input
-  checks, such as an anchor or a block to move that does not exist
+  checks
 - notes (`Note:`, a warning) go to stderr too; under `--json` they follow
   the result, and a failure carries them in its error object as `notes`,
   so its stderr stays one JSON object
@@ -466,13 +466,20 @@ text as given.
 Exit 0 on a write means Logseq has it: each write is proven by Logseq's answer
 or by reading back what it changed, so no read is needed to confirm it. The
 read reaches Logseq's database; the page's Markdown file follows about 1.8 s
-later.
+later. A call that wrote through two or more write requests checks again at
+its end, by uuid, that what it wrote is still there: Logseq can read a page
+file again from disk in the middle of a call and drop what was written since.
 
 A write the CLI refuses, or cannot show Logseq did, exits non-zero. Under
 `--json` stderr holds one object with `error` (the message), `reason` and
 the fields below. A refusal from a write itself adds `writes_landed`, the
 writes of the same call that landed before it; they stay (there is no
-rollback), and the message ends with how many, or "Nothing was written.".
+rollback). Before it reports, the CLI reads the blocks they left back by
+uuid, and the message says how many are still there and names each one that
+is gone or changed, or ends with "Nothing was written.". Under `--json` that
+is `writes_remaining` (a number), `writes_gone` and `writes_changed` (lists of
+`{"uuid", "text"}`, the text cut to 60 characters). When the blocks cannot be
+read back, the message says so instead, and the three fields are absent.
 
 | `reason` | Meaning | Fields |
 |----------|---------|--------|
@@ -485,12 +492,13 @@ rollback), and the message ends with how many, or "Nothing was written.".
 | `expect_hash_count` | `move-block`: `--expect-hash` was given, but not once per `--id`. Refused before any request and under `--dry-run` too; the n-th hash belongs to the n-th `--id` | `ids`, `hashes` (the two counts) |
 | `rename_refused` | `rename-page` onto a name another page has (Logseq would merge the two) or an empty one | `old`, `new`, `why` (`exists` or `empty`) |
 | `block_changed` | `set-todo-status`, `update-block --expect-hash`, `add-journal-block --upsert-heading --expect-hash`, `replace-text`, `set-property` and `remove-property` (every write that replaces a block's text) read the block again right before writing, and it no longer holds the text they read: someone changed it in between, and the write would have replaced that change. Nothing was written to the block. `copy-block --remove`, `remove-block` and `remove-property` (removing the page's property block) read the block with everything under it again right before the delete, and something under it changed: nothing was removed. For `copy-block` the copy is already written and stays | `block`; `copied_id` from `copy-block` |
-| `write_not_verified` | The write does not show in Logseq: not written, or not all of it | `method`, `target`, `expected`, `got`; `copied_id` from `copy-block` |
+| `write_not_verified` | The write does not show in Logseq: not written, or not all of it. Also when the check at the end of a call, or before a removal, could not read back what the call wrote. The balance in the message says what is there | `method`, `target`, `expected`, `got`; `copied_id` from `copy-block` |
+| `write_reverted` | Blocks this call wrote and proved are gone or changed: Logseq dropped them, as it does when it reads the page file again from disk. Found when a write's anchor that this call wrote is gone, by the check at the end of a call that wrote through two or more requests, or by the check before a removal (then nothing is removed: `copy-block --remove` keeps its source, a section keeps its old children). Read the page first: a block in `writes_gone` may stand there under a new uuid. Then write only what is missing, read the blocks in `writes_changed` before writing to them again, repeat nothing that is still there, and do not use uuids from output printed before the error | `writes_remaining`, `writes_gone`, `writes_changed`; `copied_id` from `copy-block`; `stand_in` when an empty stand-in block stayed |
 | `read_only` | Writes are switched off by `[safety] read_only`, `LOGSEQ_CLI_READ_ONLY` or `--read-only`; every command that writes refuses, `--dry-run` included, before its first request | `source` (list of `config`, `env`, `flag`), `config_path` (`null` when no config file was found) |
 | `precondition_required` | A precondition is required and the call gave none: `[safety] require_preconditions`, `LOGSEQ_CLI_REQUIRE_PRECONDITIONS` or `--require-preconditions` is on, and the command got none of the options it takes: `--expect-hash` (`move-block` takes one per `--id`, and a wrong count is `expect_hash_count`; `update-block` takes it too; `set-todo-status` also takes `--expect-marker`; `add-journal-block --upsert-heading` owes it only when it matches a block, otherwise it creates one and owes nothing), or `--expect-tree-hash` for `remove-block` / `delete-block`. Refused before the first request, nothing was written. Also when the call gave one that does not cover what the write removes: `add-journal-block --upsert-heading` with content that has children owes `--expect-tree-hash` whenever it would replace the matched block's children, with or without the switch (`--expect-hash` covers the block alone), and is refused after it has read the block, before any write and under `--dry-run` too | `source` (list of `config`, `env`, `flag`), `config_path` (`null` when no config file was found), `options` |
 | `config_error` | The config file cannot be used: it does not parse, `LOGSEQ_CLI_CONFIG` names a file that is not there, or `[safety]` does not check out: a key it does not know, a `[safety]` key outside `[safety]`, a value that is not a boolean, or a `[graph] keep_empty_blocks_last` that is not. A command that writes refuses rather than run without the limits the file may hold. Nothing was sent | none |
 | `precondition_failed` | `--expect-hash` / `--expect-marker` (`set-todo-status`, `update-block`, `set-block-property`, `remove-property --id`, `move-block` (one hash per `--id`, each checked before the first move), `copy-block --remove`, `add-journal-block --upsert-heading` when it matches a block: the hash is of that match, not of the `--under-heading` host; with no match the block is created and the precondition is moot), `remove-block --expect-tree-hash` and `add-journal-block --upsert-heading --expect-tree-hash`: the block (for `--expect-tree-hash`: the block or anything under it) is no longer the one the hash was read from, or its marker is not the expected one. Nothing was written. The current hash is not given, on purpose | `expected_hash`, `expected_tree_hash` and/or `expected_marker` (as given), `actual_marker` (`null` for a block without one), `first_line` |
-| `block_not_found` | The block the command names does not exist; the placeholder Logseq keeps for a missing ref target counts as none | `id`; for `set-todo-status --content` the `content` and `page` searched instead, no `id` |
+| `block_not_found` | The block the command names does not exist; the placeholder Logseq keeps for a missing ref target counts as none. Also an anchor the caller named that is gone by the time of the write: Logseq answers such a write with null, and the CLI reads the anchor to tell this from a write that did not show | `id`; for `set-todo-status --content` the `content` and `page` searched instead, no `id` |
 | `dead_ref` | `set-todo-status --follow-refs`: the chain of refs leads to a block that does not exist | `id` (the missing block), `followed` |
 | `ref_cycle` | `set-todo-status --follow-refs`: the chain of refs comes back to a block it passed | `id` (the block met again), `followed` |
 | `not_a_task` | `set-todo-status` on a block Logseq reads no marker in, or whose marker is not at the start of the text (after an optional `#` prefix and a space), or that only points to another block and `--follow-refs` is missing | `id`; `points_to` for the pointer case |
@@ -503,7 +511,8 @@ rollback), and the message ends with how many, or "Nothing was written.".
 name `page` and `property` instead.
 
 A connection that fails after writes of the call landed (`connection_refused`,
-`timeout`, `bad_response`, `http_error`) adds `writes_landed` too. When it
+`timeout`, `bad_response`, `http_error`) adds `writes_landed` too, and the
+balance unless Logseq refused the connection. When it
 failed between a write and its proof, `unproven_write` names that write: it
 may have landed or not. Read the target before retrying; a retry of the whole
 command writes again what landed.
@@ -538,7 +547,7 @@ remove the file. When you are asked to only read, pass `--read-only` on every
 call. [docs/safety.md](docs/safety.md) describes the switch.
 
 On `open_in_editor`: the refused write did not happen; earlier writes of the
-same call may have (the message says how many). Ask the user to leave the
+same call may have (the message says which are still there). Ask the user to leave the
 block, check, then retry. Do not retry in a loop. After `copy-block --remove`
 the copy stands (`copied_id`): once the source is free, remove it with
 `remove-block` instead of repeating the move.

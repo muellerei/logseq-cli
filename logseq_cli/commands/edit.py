@@ -79,7 +79,9 @@ from logseq_cli.strictinsert import (
     insert_tree_at_page_end,
     move_blocks_verified,
 )
-from logseq_cli.writerefused import BlockNotFound, ExpectHashCount, WriteRefused, partial_state
+from logseq_cli.writerefused import (
+    BlockNotFound, ExpectHashCount, WriteNotVerified, WriteRefused,
+)
 
 
 @cli.command("update-block", cls=WriteCommand, owes=lambda params: Owed(("--expect-hash",)), epilog="""\b
@@ -416,12 +418,14 @@ def replace_text(ctx, page, find_text, replace_text, use_regex, dry_run, as_json
     if failed:
         # One reason when every block failed for the same one, else the
         # general one; each block's own is in failed_reasons.
+        # Raised, not fail(): the error handler adds what landed, checked
+        # again by uuid, as for every other write that failed.
         common = set(reasons.values())
-        fail(f"{len(failed)} of {len(replacements)} replacement(s) were not "
-             f"written or did not show in Logseq. {partial_state(api.writes_landed)}",
-             as_json=as_json,
-             reason=common.pop() if len(common) == 1 else "write_not_verified",
-             failed=failed, failed_reasons=reasons, writes_landed=api.writes_landed)
+        raise WriteNotVerified(
+            f"{len(failed)} of {len(replacements)} replacement(s) were not "
+            "written or did not show in Logseq.",
+            reason=common.pop() if len(common) == 1 else "write_not_verified",
+            failed=failed, failed_reasons=reasons)
 
 def check_insert_targets(page, after, before, child_of, first, top_level) -> None:
     """Exit with a usage error unless the call names exactly one target, with
@@ -787,8 +791,8 @@ def refuse_missing_anchor(api, anchor, as_json):
     """Refuse an insert-block preview whose anchor no block has.
 
     The run finds out by writing: Logseq answers an insert at an unknown
-    uuid with null (write_not_verified), and a tree or a --keep-ids write
-    reads the anchor first. The preview writes nothing, so it asks here, and
+    uuid with null, and the proof then reads the anchor and refuses with
+    block_not_found too; a tree or a --keep-ids write reads the anchor first. The preview writes nothing, so it asks here, and
     does not promise an insert the run refuses (move-block's preview shares
     check_move for the same reason). getBlock finds a uuid in capitals too.
     """
@@ -993,7 +997,7 @@ def copy_block(ctx, block_id, to_page, remove, ignore_refs, expect_hash, dry_run
     # the cache, so what is checked is what is copied.
     source = read_checked(api, block_id, Expect(hash=expect_hash), include_children=True)
     if not source:
-        fail("Block not found.", as_json=as_json, id=block_id)
+        raise BlockNotFound("Block not found.", id=block_id)
 
     # The copy is new text, so it must come back from the file as the blocks
     # written, like any write (#47); checked for the whole subtree first.
@@ -1158,7 +1162,7 @@ def move_block_cmd(ctx, block_ids, under, before, after, expect_hash, dry_run, a
     for block_id, one_hash in zip(sources, hashes):
         source = read_checked(api, block_id, Expect(hash=one_hash), include_children=True)
         if not source:
-            fail("Block not found.", as_json=as_json, id=block_id)
+            raise BlockNotFound("Block not found.", id=block_id)
         read.append(source)
 
     position = f"{place} {target[:8]}..."

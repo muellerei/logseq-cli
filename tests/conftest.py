@@ -118,6 +118,7 @@ def mock_api(**overrides):
     api.check_editing.return_value = None
     api.rename_refusal.return_value = None
     api.writes_landed = 0
+    api.expecting_writes = 0
     api.write_unproven = None
     for name, value in overrides.items():
         setattr(api, name, value)

@@ -348,7 +348,7 @@ class TestPartialWriteIsNamed:
         error = _json.loads(result.stderr)
         assert (error["reason"], error["method"]) == ("write_not_verified", "insertBatchBlock")
         assert (error["expected"], error["got"], error["writes_landed"]) == ("5 blocks", "3", 3)
-        assert "3 earlier write(s) in this call landed and remain" in error["error"]
+        assert "3 blocks written in this call (no rollback); checked now: all 3 are still there." in error["error"]
 
     def test_upsert_aborts_instead_of_reporting_phantom_blocks(self, api, tmp_path):
         """The upsert path used insert_block_tree (non-strict, int-returning)
@@ -396,7 +396,7 @@ class TestPartialWriteIsNamed:
         assert error["reason"] == "write_not_verified"
         assert error["method"] == "appendBlockInPage"
         assert error["writes_landed"] == 2
-        assert "2 earlier write(s) in this call landed" in error["error"]
+        assert "2 blocks written in this call" in error["error"]
         assert "Nothing was written" not in error["error"]
 
     def test_page_top_append_failure_is_not_reported_as_success(self, api, tmp_path):
