@@ -65,7 +65,7 @@ WRITES = frozenset({
     "updateBlock", "removeBlock", "upsertBlockProperty", "removeBlockProperty",
     "insertBatchBlock", "moveBlock", "setBlocksId",
 })
-MODES = ("execute", "noop", "error", "misplace", "partial")
+MODES = ("execute", "noop", "error", "misplace", "partial", "no_outdent")
 CHECK_EDITING_FORMS = ("raw", "json", "empty", "error", "ok1", "timeout")
 
 # These four check the uuid before anything else, in every mode.
@@ -713,7 +713,8 @@ class LogseqHttpDouble:
                     callback()
             after = [cb for phase, cb in hooks if phase == "after"]
             mode, from_call = self._modes.get(short, ("execute", 1))
-            if mode not in ("execute", "misplace", "partial") and self._calls[short] >= from_call:
+            if mode not in ("execute", "misplace", "partial", "no_outdent") \
+                    and self._calls[short] >= from_call:
                 if mode == "noop":
                     # Logseq's answer to a write that did not happen: null.
                     return self._answer(None)
@@ -1127,6 +1128,12 @@ class LogseqHttpDouble:
 
         On a visible page Logseq then opens the last inserted block
         (editor.cljs ``edit-last-block-after-inserted!``, 0.10.15; measured).
+
+        Every line of a node after its first loses up to two leading
+        whitespace characters, of any kind, at any depth and place (measured,
+        0.10.15, 2026-12-16); insertBlock and appendBlockInPage keep them,
+        which is why this happens here and not in ``_build``. Mode
+        ``no_outdent`` is a Logseq that stopped doing it.
         """
         anchor, batch = args[0], args[1]
         options = (args[2] if len(args) > 2 else None) or {}
@@ -1150,6 +1157,8 @@ class LogseqHttpDouble:
         mode, from_call = self._modes.get("insertBatchBlock", ("execute", 1))
         if mode == "partial" and self._calls.get("insertBatchBlock", 0) >= from_call:
             batch = batch[:-1]
+        if not (mode == "no_outdent" and self._calls.get("insertBatchBlock", 0) >= from_call):
+            batch = _outdented(batch)
         nodes = [self._build(n, keep=keep, strip_ids=not keep, prefix="* " if headless else "")
                  for n in batch]
         target[at:at] = nodes
@@ -1332,3 +1341,16 @@ class LogseqHttpDouble:
             node["content"] = "\n".join(
                 x for x in (node["content"], f"id:: {node['uuid']}") if x)
         return None
+
+
+def _outdented(batch):
+    """``batch`` as insertBatchBlock stores it: up to two leading whitespace
+    characters off every line of a node after its first."""
+    out = []
+    for node in batch or []:
+        node = {"content": node} if isinstance(node, str) else node
+        first, *rest = node["content"].split("\n")
+        out.append({**node,
+                    "content": "\n".join([first, *(re.sub(r"^[^\S\n]{1,2}", "", ln) for ln in rest)]),
+                    "children": _outdented(node.get("children"))})
+    return out

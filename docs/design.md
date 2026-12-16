@@ -41,6 +41,17 @@ write from elsewhere that lands between the CLI's write and its read makes a
 write that did land fail as `write_not_verified`; the error shows what was
 expected and what was read, so read the block before retrying.
 
+The proof compares with the text the caller gave, which is not always the
+text sent. `insertBatchBlock` takes up to two leading whitespace characters
+off every line of a block after its first (measured on 0.10.15, at any depth,
+with and without `keepUUID`), so `insert_batch_block` sends each such line
+that starts with whitespace two spaces deeper and Logseq takes them off
+again. Should a later Logseq stop doing that, the proof fails such a block
+and the error says so. Lines the proof leaves out of its comparison keep the
+two extra spaces unnoticed: those in a `:LOGBOOK:` drawer, lines of
+whitespace only, and the first non-blank line of a text that starts with a
+blank line.
+
 A proof also holds only for the moment it is made. Logseq can read a page
 file again from disk in the middle of a call (a File Reload) and drop what was written since
 (measured on 0.10.15 by giving the file an older state while a tree was

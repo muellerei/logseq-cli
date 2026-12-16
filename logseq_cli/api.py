@@ -435,6 +435,30 @@ def _bound_hash(block: dict, key: str, expect: str | None) -> str | None:
     return _written_hash(block)
 
 
+def _batch_send_form(tree: list) -> list:
+    """``tree`` in the form sent to insertBatchBlock: every line of a block
+    after its first that starts with whitespace gets two spaces in front.
+
+    insertBatchBlock takes up to two leading whitespace characters off each
+    line after the first, of any kind, at any depth and place, with
+    ``keepUUID`` or without (measured, Logseq 0.10.15, 2026-12-16); without
+    this, indented code in a tree arrived outdented and the proof refused
+    it. insertBlock writes the text unchanged. Lines without leading
+    whitespace lose nothing and go as they are, so a Logseq that stops
+    outdenting fails only the blocks that would fail without this. The
+    caller's tree is not changed.
+    """
+    out = []
+    for node in tree or []:
+        first, *rest = node.get("content", "").split("\n")
+        sent = {**node, "content": "\n".join(
+            [first, *("  " + line if line[:1].isspace() else line for line in rest)])}
+        if node.get("children"):
+            sent["children"] = _batch_send_form(node["children"])
+        out.append(sent)
+    return out
+
+
 def _not_verified(method: str, target, expected: str, got: str) -> WriteNotVerified:
     """The WriteNotVerified for a write that did not show in Logseq.
 
@@ -911,7 +935,7 @@ class LogseqAPI:
             raise _not_verified(method, target, "a new block", "no block uuid in the answer")
         return result if isinstance(result, dict) else {"uuid": uuid}
 
-    def _prove_batch(self, method, target, result, *, texts, place, before):
+    def _prove_batch(self, method, target, result, *, texts, sent_texts, place, before):
         """The new blocks' uuids, DFS pre-order: the blocks at ``place`` that
         were not in ``before``, as many as ``texts`` and with those texts.
 
@@ -931,10 +955,15 @@ class LogseqAPI:
             failed = _not_verified(method, target, _block_count_text(len(texts)), str(len(new)))
             landed = min(len(new), len(texts))
         else:
-            for sent, block in zip(texts, new):
+            for sent, as_sent, block in zip(texts, sent_texts, new):
                 read = block.get("content") or ""
                 if not block_text_matches(sent, read):
                     failed = _not_verified(method, target, repr(sent), repr(read))
+                    if as_sent != sent and block_text_matches(as_sent, read):
+                        failed.args = (f"{failed} Logseq no longer takes two leading "
+                                       "spaces off the lines after a block's first; "
+                                       "logseq-cli sends those lines two spaces deeper "
+                                       "because it did.",)
                     break
         # What landed, with the text read back: zipped with the texts sent,
         # a node left out would shift every text after it.
@@ -1460,13 +1489,17 @@ class LogseqAPI:
         if not options.get("keepUUID"):
             refuse_id_lines_tree(batch)
         texts = list(tree_texts(batch))
+        sent = _batch_send_form(batch)
         # Read before the editor question, so that only the reads _write
         # names lie between the question and the write.
         place = self._batch_place(block_uuid, options)
         return self._write(
-            "logseq.Editor.insertBatchBlock", [block_uuid, batch, options],
+            "logseq.Editor.insertBatchBlock", [block_uuid, sent, options],
             target=block_uuid, texts=texts, count=len(texts),
-            proof_args={"texts": texts, "place": place, "before": self._blocks_in(place)},
+            # The proof holds the text as given, not as sent: Logseq takes the
+            # two spaces off again.
+            proof_args={"texts": texts, "sent_texts": list(tree_texts(sent)),
+                        "place": place, "before": self._blocks_in(place)},
         )
 
     def _close_editor_the_batch_opened(self, new_uuids):
