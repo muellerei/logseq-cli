@@ -742,8 +742,8 @@ class LogseqAPI:
         # its stand-in (strictinsert), which landed and cleared it, and a
         # retry wrote the batch twice.
         earlier = self.write_unproven
-        self.write_unproven = earlier or method.rsplit(".", 1)[-1]
         short = method.rsplit(".", 1)[-1]
+        self.write_unproven = earlier or short
         try:
             result = self.call(method, args)
             result = getattr(self, f"_prove_{kind.proof}")(method, target, result,
@@ -784,9 +784,7 @@ class LogseqAPI:
         self._expect_created(result["uuid"], args[1])
         self.expecting_writes += 1
 
-    def _expect_appendBlockInPage(self, args, target, result, proof_args, count):
-        self._expect_created(result["uuid"], args[1])
-        self.expecting_writes += 1
+    _expect_appendBlockInPage = _expect_insertBlock
 
     def _expect_insertBatchBlock(self, args, target, result, proof_args, count):
         # The proof held every block with the text sent, in this order.

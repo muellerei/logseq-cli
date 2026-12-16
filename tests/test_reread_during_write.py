@@ -376,7 +376,7 @@ class TestAnAnchorThatIsGone:
 
 # --- the check at the end of a call -----------------------------------------------
 
-R7 = "The output above names blocks that are gone or changed; do not use their uuids."
+END_CHECK_MESSAGE = "The output above names blocks that are gone or changed; do not use their uuids."
 
 
 def _balance_queries(double):
@@ -394,8 +394,20 @@ class TestTheCheckAtTheEnd:
         assert r.stdout                       # the output came, and stays
         error = json.loads(r.stderr)
         assert error["reason"] == "write_reverted"
-        assert error["error"].startswith(R7)
+        assert error["error"].startswith(END_CHECK_MESSAGE)
         assert [g["text"] for g in error["writes_gone"]] == ["c1"]
+
+    @pytest.mark.parametrize("how", ["error", "timeout"])
+    def test_an_end_check_that_cannot_read_is_no_success(self, monkeypatch, how):
+        double = _block_by_block(monkeypatch)
+        double.balance_query_fails = how
+        r = _insert_tree(double)
+        assert r.exit_code == 1
+        assert r.exception is None or isinstance(r.exception, SystemExit)
+        error = json.loads(r.stderr)
+        assert error["reason"] == "write_not_verified"
+        assert "could not read back the blocks it wrote" in error["error"]
+        assert "writes_gone" not in error
 
     def test_nothing_lost_runs_as_before_with_one_query(self, monkeypatch):
         double = _block_by_block(monkeypatch)
@@ -487,6 +499,16 @@ class TestRemovalOnlyAgainstWhatStands:
         with pytest.raises(WriteReverted):
             api.remove_block(old, expect_tree=None)
         assert double.uuid_of("old") == old
+
+    def test_a_check_before_a_removal_that_cannot_read_removes_nothing(self, double, api):
+        double.add_page("Notes", [{"content": "section", "children": ["old"]}])
+        section, old = double.uuid_of("section"), double.uuid_of("old")
+        api.insert_block(section, "new", {"sibling": False})
+        double.balance_query_fails = "error"
+        with pytest.raises(WriteNotVerified, match="was not removed"):
+            api.remove_block(old, expect_tree=None)
+        assert double.uuid_of("old") == old
+        assert double.sent("removeBlock") == []
 
     def test_one_check_per_run_of_writes_not_per_removal(self, double, api):
         double.add_page("Notes", [{"content": "section", "children": ["old 1", "old 2"]}])

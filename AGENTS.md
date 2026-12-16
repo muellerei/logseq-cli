@@ -547,7 +547,7 @@ remove the file. When you are asked to only read, pass `--read-only` on every
 call. [docs/safety.md](docs/safety.md) describes the switch.
 
 On `open_in_editor`: the refused write did not happen; earlier writes of the
-same call may have (the message says how many). Ask the user to leave the
+same call may have (the message says which are still there). Ask the user to leave the
 block, check, then retry. Do not retry in a loop. After `copy-block --remove`
 the copy stands (`copied_id`): once the source is free, remove it with
 `remove-block` instead of repeating the move.

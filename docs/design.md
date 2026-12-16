@@ -50,8 +50,11 @@ blocks are read back by uuid, past the cache: the message names what is
 still there and each block that is gone or changed. A call that wrote
 through two or more write requests does the same at its end and fails with
 `write_reverted` when anything is missing, and a removal after writes does it
-first and removes nothing then. Blocks written new are checked for being
-there, changed blocks also for their hash, moved blocks for their parent.
+first and removes nothing then. That check runs once before a run of
+removals, not before each: a read between two removals of the same run is
+seen by the check at the end, after the later removals. Blocks written new
+are checked for being there, changed blocks also for their hash, moved
+blocks for their parent.
 The check sees such a read until the call ends. One after that, when the
 file follows about 1.8 s later, it does not see, nor one after a call with a
 single write request, whose proof read the block moments before.
@@ -334,8 +337,8 @@ partial writes. The two partial-write bugs in the CHANGELOG were defects in the
 counting, found while testing, not aborts in use. A resume path would mean
 durable local state, an idempotency story for every one of the write commands,
 and a check that the graph has not moved underneath — a large mechanism for an
-event that has not yet happened. Instead the abort names the damage: how many
-blocks are already in the graph, that there is no rollback, and that retrying
+event that has not yet happened. Instead the abort named the damage: how many
+blocks were already in the graph, that there is no rollback, and that retrying
 the same input will duplicate them. If the count ever stops being zero, that is
 the signal to build the mechanism, and the measurement is cheap to repeat.
 
