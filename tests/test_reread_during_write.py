@@ -372,3 +372,88 @@ class TestAnAnchorThatIsGone:
         from logseq_cli.writerefused import WriteReverted
         with pytest.raises(WriteReverted):
             api.move_block(double.uuid_of("mover"), target, {"children": True})
+
+
+# --- the check at the end of a call -----------------------------------------------
+
+R7 = "The output above names blocks that are gone or changed; do not use their uuids."
+
+
+def _balance_queries(double):
+    return [q for q in double.sent("datascriptQuery") if "{:block/parent [:block/uuid]}" in q[0]]
+
+
+class TestTheCheckAtTheEnd:
+    def test_a_call_that_ran_through_with_blocks_lost_is_no_success(self, monkeypatch):
+        # Read again before r2 is written: its anchor survives, so every write
+        # lands and is proven, and c1 is gone. That ended with exit 0.
+        double = _block_by_block(monkeypatch)
+        _read_again(double, after=1, before=3)
+        r = _insert_tree(double)
+        assert r.exit_code == 1
+        assert r.stdout                       # the output came, and stays
+        error = json.loads(r.stderr)
+        assert error["reason"] == "write_reverted"
+        assert error["error"].startswith(R7)
+        assert [g["text"] for g in error["writes_gone"]] == ["c1"]
+
+    def test_nothing_lost_runs_as_before_with_one_query(self, monkeypatch):
+        double = _block_by_block(monkeypatch)
+        r = _insert_tree(double)
+        assert r.exit_code == 0, r.stderr
+        assert len(_balance_queries(double)) == 1
+
+    @pytest.mark.parametrize("args", [
+        ["insert-block", "--child-of", "{anchor}", "--tree", "- a\n- b"],          # one batch
+        ["insert-block", "--child-of", "{anchor}", "--content", "a", "--dry-run"],
+        ["insert-block", "--page", "Fresh", "--content", "a"],    # createPage, then one write
+        ["get-page", "--page", "Notes"],
+    ])
+    def test_no_query_for_one_write_request_a_dry_run_or_a_read(self, monkeypatch, args):
+        double = LogseqHttpDouble.installed(monkeypatch, {"Notes": ["anchor"]})
+        args = [a.replace("{anchor}", double.uuid_of("anchor")) for a in args]
+        r = split_runner().invoke(cli, ["--token", "t", *args])
+        assert r.exit_code == 0, r.stderr
+        assert _balance_queries(double) == []
+
+    def test_someone_typing_into_a_changed_block_fails_the_call(self, monkeypatch):
+        double = LogseqHttpDouble.installed(monkeypatch, {"Notes": ["old one", "old two"]})
+        one = double.uuid_of("old one")
+        double.on_write(2, lambda: double.set_content(one, "typed meanwhile"), phase="after")
+        r = _cli("replace-text", "--page", "Notes", "--find", "old", "--replace", "new")
+        error = json.loads(r.stderr)
+        assert (r.exit_code, error["reason"]) == (1, "write_reverted")
+        assert [c["uuid"] for c in error["writes_changed"]] == [one]
+        assert error["writes_gone"] == []
+        assert "read them before writing again" in error["error"]
+
+    def test_someone_typing_into_a_new_block_is_fine(self, monkeypatch):
+        double = _block_by_block(monkeypatch)
+        double.on_write(4, lambda: double.set_content(double.uuid_of("r1"), "r1 and more"),
+                        phase="after")
+        assert _insert_tree(double).exit_code == 0
+
+    def test_a_replacement_undone_by_a_read_fails_the_call(self, monkeypatch):
+        # Read again before the third replacement, at the state before the
+        # first: the first two are undone, and the third lands and is proven.
+        double = LogseqHttpDouble.installed(
+            monkeypatch, {"Notes": ["old one", "old two", "old three"]})
+        kept = []
+        double.on_write(1, lambda: kept.append(double.snapshot()))
+        double.on_write(3, lambda: double.revert_to(kept[0]))
+        r = _cli("replace-text", "--page", "Notes", "--find", "old", "--replace", "new")
+        error = json.loads(r.stderr)
+        assert (r.exit_code, error["reason"]) == (1, "write_reverted")
+        assert double.uuid_of("old one") in [c["uuid"] for c in error["writes_changed"]]
+
+    def test_copy_block_keeps_where_the_copy_is(self, monkeypatch):
+        double = LogseqHttpDouble.installed(
+            monkeypatch, {"Notes": [{"content": "root", "children": ["child"]}], "Target": ["t"]})
+        # Read again after the child is written, at the state after the root.
+        kept = []
+        double.on_write(1, lambda: kept.append(double.snapshot()), phase="after")
+        double.on_write(2, lambda: double.revert_to(kept[0]), phase="after")
+        r = _cli("copy-block", "--id", double.uuid_of("root"), "--to-page", "Target")
+        error = json.loads(r.stderr)
+        assert error["reason"] == "write_reverted"
+        assert error["copied_id"]

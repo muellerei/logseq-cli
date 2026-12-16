@@ -18,7 +18,9 @@ from logseq_cli.blocktext import IdLineError, SplitBlockError
 from logseq_cli.notes import hold_notes, release_notes, take_notes
 from logseq_cli.safety import guard_preconditions, guard_write
 from logseq_cli.pagenames import AliasError, AmbiguousAliasError, resolve_page, resolve_page_to_write
-from logseq_cli.writerefused import WriteRefused, partial_state
+from logseq_cli.writerefused import (
+    WriteNotVerified, WriteRefused, WriteReverted, partial_state,
+)
 
 
 def on_failure(sentence: str, **fields) -> None:
@@ -50,6 +52,33 @@ def _balance(api, *, reachable: bool = True):
     if not isinstance(api, LogseqAPI) or not (api.writes_landed or api.expected):
         return None
     return api.balance(reachable=reachable)
+
+
+def _check_what_was_written() -> None:
+    """At the end of a call that wrote through two or more write requests,
+    check by uuid that what it wrote is still there, and fail if not.
+
+    Every proof held when it was made, but Logseq can read a page file again
+    from disk in the middle of a call and drop what was written since; a
+    call whose next anchor survived then ran through and exited 0 with
+    blocks missing. One request is left alone: its proof read the block
+    moments before, and a read after that is one this call cannot see
+    either way. The output is already printed, so the error says which of
+    it no longer holds. Raised inside the wrapper's ``try``, so the
+    ``WriteRefused`` branch reports it with what ``on_failure`` holds."""
+    ctx = click.get_current_context(silent=True)
+    obj = ctx.obj if ctx is not None and isinstance(ctx.obj, dict) else {}
+    api = obj.get("api")
+    if not isinstance(api, LogseqAPI) or api.expecting_writes < 2:
+        return
+    balance = api.balance()
+    if balance.unchecked:
+        raise WriteNotVerified(
+            "The check at the end of the call could not read back the blocks it "
+            "wrote, so the output above may name blocks that are gone.", balance=balance)
+    if balance.lost:
+        raise WriteReverted("The output above names blocks that are gone or changed; "
+                            "do not use their uuids.", balance=balance)
 
 
 def _after_writes(message: str, *, reachable: bool = True) -> tuple:
@@ -116,7 +145,9 @@ def handle_connection_error(func):
             if ctx is not None and getattr(ctx.command, "writes", False):
                 guard_write()
                 guard_preconditions(ctx.command, ctx.params)
-            return func(*args, **kwargs)
+            result = func(*args, **kwargs)
+            _check_what_was_written()
+            return result
         # The four failures of the connection can come after writes of the
         # call landed, or with one sent and not proven: _after_writes adds
         # what a retry would meet.
