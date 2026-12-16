@@ -36,6 +36,7 @@ from logseq_cli.config import (
     CONFIG_ENV_VAR, ConfigError, check_safety, config_search_paths, named_config_missing,
     read_config,
 )
+from logseq_cli.cliinput import StrictCommand
 from logseq_cli.notes import print_note
 from logseq_cli.writerefused import PreconditionRequired, ReadOnly
 
@@ -240,7 +241,7 @@ def require_precondition(owed: Owed, given: bool) -> None:
         options=list(owed.options))
 
 
-class WriteCommand(click.Command):
+class WriteCommand(StrictCommand):
     """A command that writes: it carries ``writes = True`` where it is registered.
 
     ``output.handle_connection_error``, which every command that writes runs
@@ -250,6 +251,10 @@ class WriteCommand(click.Command):
     JSON whatever order the decorators are in (there is only the one), and
     ``--dry-run`` is refused too: a preview that says "would write" when the
     real run cannot would lie about it.
+
+    It is a :class:`~logseq_cli.cliinput.StrictCommand`, so an option given
+    twice is refused here too; ``cls=WriteCommand`` goes around the group's
+    ``command_class``.
 
     ``owes`` is the precondition the call owes (:func:`guard_preconditions`):
     a function from the parsed parameters to an :class:`Owed`, or ``None``.

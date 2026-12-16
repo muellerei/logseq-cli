@@ -10,6 +10,25 @@ file carries most of the reasoning behind the tool.
 
 ## [Unreleased]
 
+### Changed
+
+- An option that takes one value, given twice, is refused with a usage
+  error before any request (#154), and so is a flag given both ways
+  (`--create --no-create`). Before, click kept the last value without a
+  word: `insert-block --content A --content B` wrote B alone and exited 0,
+  and an agent that wanted two sibling blocks found one missing only when it
+  read the page back. That held for every option that takes a value, on
+  every command and for the global options: `--after` twice wrote behind the
+  second, `--page X --name Y` used Y, a second `--expect-hash` replaced the
+  first. The message names the option, the spellings it came under and how
+  often. After a second `--content` it says how several blocks go into one
+  call: `--tree` on `insert-block`, one `- ` line per block in the
+  `--content` of `add-journal-content` and `add-note-content`. Allowed as
+  before: the same flag twice in one direction (`--json --json`, which a
+  wrapper appending `"$@"` produces), the repeatable options, `--help` and
+  `--version`. The suite, run with the check in front, had no test that
+  relied on the last value winning.
+
 ## [0.19.0] - 2026-11-14
 
 ### Added

@@ -26,7 +26,7 @@ logseq-cli/
 │   ├── api.py          # HTTP API client: the methods it may send, the editor gate, the proof of each write
 │   ├── blockprops.py   # Property keys and values: what Logseq reads back, what a write keeps
 │   ├── blocktext.py    # How Logseq reads a block's lines: code blocks, block boundaries, property, drawer, planning and id:: lines
-│   ├── cliinput.py     # --content, --content-file and --tree, taken from the command line
+│   ├── cliinput.py     # What the command line may pass: one value per option, and --content, --content-file and --tree
 │   ├── config.py       # Config file discovery, loading and lookup
 │   ├── datalog.py      # EDN/datalog query building (value quoting, keywords)
 │   ├── dates.py        # Date keywords, journal days, SCHEDULED/DEADLINE timestamps, repeaters, journal title formats
@@ -78,6 +78,13 @@ logseq-cli/
      if it writes: that mark is what makes the command refuse under
      `[safety] read_only`. `tests/test_read_only.py` fails by comparing the
      commands that carry it with the commands that write
+   - Any other `cls=` subclasses `StrictCommand` from `cliinput.py`, as
+     `WriteCommand` does: that is what refuses an option given twice.
+     `tests/test_repeated_option.py` fails for a registered command that is
+     not one
+   - A command that reads `--content` as an outline of blocks says so with
+     `reads_content_as_outline=True`, so a second `--content` is answered
+     with how several blocks go into one call
    - A command that changes a block it read also declares `owes=` on that
      mark, naming the `--expect-*` options it takes.
      `tests/test_precondition_coverage.py` finds such commands by those
@@ -177,7 +184,8 @@ logseq-cli/
   still raise `BadParameter` (dates in `dates.py`; tree JSON, `--content-file`
   and an empty `--content` in `cliinput.py`; and in `ids.py` the check that
   text is left besides its `id::` lines), and the either/or of `--content`
-  and `--content-file` raises `UsageError`. Those errors come as a usage dump
+  and `--content-file` raises `UsageError`, as does an option given twice
+  (`StrictCommand` in `cliinput.py`). Those errors come as a usage dump
   rather than a JSON object; that is a known gap in form, not a pattern to
   copy.
 - **An error does not choose its exit code.** A command exits 0 when it did
