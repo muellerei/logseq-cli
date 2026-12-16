@@ -791,8 +791,8 @@ def refuse_missing_anchor(api, anchor, as_json):
     """Refuse an insert-block preview whose anchor no block has.
 
     The run finds out by writing: Logseq answers an insert at an unknown
-    uuid with null (write_not_verified), and a tree or a --keep-ids write
-    reads the anchor first. The preview writes nothing, so it asks here, and
+    uuid with null, and the proof then reads the anchor and refuses with
+    block_not_found too; a tree or a --keep-ids write reads the anchor first. The preview writes nothing, so it asks here, and
     does not promise an insert the run refuses (move-block's preview shares
     check_move for the same reason). getBlock finds a uuid in capitals too.
     """

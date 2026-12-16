@@ -41,6 +41,21 @@ write from elsewhere that lands between the CLI's write and its read makes a
 write that did land fail as `write_not_verified`; the error shows what was
 expected and what was read, so read the block before retrying.
 
+A proof also holds only for the moment it is made. Logseq can read a page
+file again from disk in the middle of a call (a File Reload) and drop what was written since
+(measured on 0.10.15 by giving the file an older state while a tree was
+written block by block, and seen once in use). So each proof leaves an
+expectation per block, and before a failure after writes is reported, those
+blocks are read back by uuid, past the cache: the message names what is
+still there and each block that is gone or changed. A call that wrote
+through two or more write requests does the same at its end and fails with
+`write_reverted` when anything is missing, and a removal after writes does it
+first and removes nothing then. Blocks written new are checked for being
+there, changed blocks also for their hash, moved blocks for their parent.
+The check sees such a read until the call ends. One after that, when the
+file follows about 1.8 s later, it does not see, nor one after a call with a
+single write request, whose proof read the block moments before.
+
 The same gap exists before a write. A command that changes a block reads it,
 builds the new text from what it read and sends the whole text, so a change
 made to the block in between would be written over, and the read-back would
@@ -323,6 +338,18 @@ event that has not yet happened. Instead the abort names the damage: how many
 blocks are already in the graph, that there is no rollback, and that retrying
 the same input will duplicate them. If the count ever stops being zero, that is
 the signal to build the mechanism, and the measurement is cheap to repeat.
+
+The count is no longer zero. On 2026-12-16 a tree written block by block
+stopped partway: Logseq had read the page file again from disk in the middle
+of the call and dropped what was written since, the anchor of the next write
+among it, and the abort counted blocks as remaining that were gone. The
+question was asked again, and the answer is still no resume. The cause lies
+outside the CLI, and after such a read blocks may stand under new uuids (seen
+that day; a read of a file that still holds the blocks keeps their uuids,
+measured), so a resume from a record of uuids could decide wrongly exactly
+here. Instead the abort checks by uuid what is still there and names every
+block that is gone or changed with its text, and tells the caller to read
+the page and write only what is missing.
 
 ## A write takes its target by name, not from a pipe
 

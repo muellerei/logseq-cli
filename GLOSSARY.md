@@ -66,6 +66,15 @@ _Avoid_: link (for the whole family)
 kind of Reference that points at a Block rather than a page.
 _Avoid_: block reference link, embed
 
+**File Reload**:
+Logseq reading a page's Markdown file again from disk and taking its state
+over what its database held: whatever was written to the page after the
+file's state is gone, possibly in the middle of a call. Blocks the file still
+holds keep their uuids (measured, 0.10.15); blocks written during such a call
+have been seen under new uuids. Not the CLI's own reading back of a Block
+after a write or before one (`block_changed`), which reads the database.
+_Avoid_: re-read, refresh, sync
+
 **Task**:
 A Block Logseq reads as a task: one with a Marker. Text that only looks like
 one — `TODO:`, a lower-case `todo`, `TODO` followed by a line break, a
@@ -103,7 +112,10 @@ _Avoid_: hint, info
 **Strict Insert**:
 The contract that a write either lands where it was asked to land or is
 refused. It exists because Logseq answers some failed writes with HTTP 200 and
-a `null` body, so a write is verified after the fact rather than trusted.
+a `null` body, so a write is verified after the fact rather than trusted. A
+proof holds for its moment, and a File Reload can undo it: a call that wrote
+through two or more write requests checks at its end, by uuid, that what it
+wrote is still there, and a failure says what is.
 _Avoid_: safe write, verified write
 
 **Precondition**:
