@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Entries say what was wrong, how it was found and what the fix cost, so this
 file carries most of the reasoning behind the tool.
 
-## [Unreleased]
+## [0.20.0] - 2026-12-17
 
 ### Added
 
