@@ -64,7 +64,7 @@ class TestFindOrCreateHeading:
             {"content": "## Meeting", "uuid": "def-456"},
         ]
         result = find_or_create_heading(api, "test-page", "## Log")
-        assert result == "abc-123"
+        assert result.uuid == "abc-123"
         api.append_block_in_page.assert_not_called()
 
     def test_creates_missing_heading(self):
@@ -72,7 +72,7 @@ class TestFindOrCreateHeading:
         api.get_page_blocks_tree.return_value = []
         api.append_block_in_page.return_value = {"uuid": "new-uuid"}
         result = find_or_create_heading(api, "test-page", "## Log")
-        assert result == "new-uuid"
+        assert result.uuid == "new-uuid"
         api.append_block_in_page.assert_called_once_with("test-page", "## Log")
 
     def test_strips_whitespace_when_matching(self):
@@ -81,7 +81,7 @@ class TestFindOrCreateHeading:
             {"content": "  ## Log  ", "uuid": "abc-123"},
         ]
         result = find_or_create_heading(api, "test-page", "## Log")
-        assert result == "abc-123"
+        assert result.uuid == "abc-123"
 
     def test_a_heading_logseq_did_not_create_raises(self, monkeypatch):
         """It answered None, and the callers wrote to the top of the page

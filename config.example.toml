@@ -23,7 +23,8 @@
 #
 # Without it: entries are appended at the top level of the journal page.
 # LOGSEQ_JOURNAL_HEADING overrides this value when set.
-# The heading is created if the journal page does not have it yet.
+# The heading is found at any depth on the page, and created, with a note,
+# if the journal page does not have it yet. A page that has it twice is refused.
 default_heading = "## Log"
 
 

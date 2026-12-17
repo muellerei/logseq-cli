@@ -11,8 +11,17 @@ which import this one, reach it too (no cycle: tests/test_package_layering.py).
 
 import re
 import textwrap
+from dataclasses import dataclass
+from typing import NoReturn
 
+from logseq_cli.notes import print_note
 from logseq_cli.strictinsert import before_first_empty, first_empty_at_end
+from logseq_cli.writerefused import AmbiguousTarget, HeadingInContent
+
+# A line that is a Markdown heading. The one pattern in the package: render
+# and the config suggestion ask the same question, and three patterns once
+# disagreed on "#######" and on a tab after the hashes.
+HEADING_LINE = re.compile(r"^#{1,6}[ \t]+")
 
 
 class TitleHeadingOnly(Exception):
@@ -27,6 +36,16 @@ class TitleHeadingOnly(Exception):
             "which is dropped since the page shows its name: nothing would be "
             "written.")
         self.page = page_name
+
+
+# The rule in --help, one wording for every option that takes a heading.
+UNDER_HEADING_HELP = (
+    "The heading is found at any depth on the page (plain text such as 'Notes' at the "
+    "top level only), created if missing, with a note on stderr, and refused when "
+    "several headings match.")
+READ_HEADING_HELP = (
+    "A heading ('## X') is found at any depth, plain text at the top level only. "
+    "With several matches, all sections are shown, with a warning on stderr.")
 
 
 def strip_title_heading(content: str, page_name: str) -> str:
@@ -78,6 +97,164 @@ def normalize_heading(text: str) -> str:
     return ' '.join(stripped.split())
 
 
+@dataclass(frozen=True)
+class HeadingMatch:
+    """A block whose first line is the heading looked for."""
+    uuid: str
+    depth: int          # 0 = top of the page
+    parent: str | None  # the parent's first line; None at the top
+    block: dict         # the block with its children, for a section read
+
+
+def find_headings(blocks, heading: str) -> list:
+    """Every block in ``blocks`` that matches ``heading``, in page order.
+
+    A target that is a heading (``## Log``) matches at any depth: a page may
+    keep its headings under a day's block, and a writer that compared the top
+    only created a second heading at the end of the page (#159). A target
+    that is no heading (``Notes``) matches at the top only, as the writers
+    always did: a bullet deep in the tree is no place to write under. The
+    rule runs on the normalized target, so leading space from a config file
+    does not turn a heading into plain text. Only the first line is compared,
+    never Logseq's heading property: without the property a heading would
+    not be found and would be created again, silently.
+    """
+    target = normalize_heading(heading)
+    if not target:
+        return []
+    deep = bool(HEADING_LINE.match(target))
+    found = []
+
+    def walk(nodes, depth, parent):
+        for block in nodes or []:
+            if not isinstance(block, dict):
+                continue
+            content = block.get("content") or ""
+            if normalize_heading(content) == target:
+                found.append(HeadingMatch(block.get("uuid"), depth, parent, block))
+            if deep:
+                walk(block.get("children"), depth + 1, content.split("\n", 1)[0])
+
+    walk(blocks, 0, None)
+    return found
+
+
+def refuse_ambiguous_heading(page_name: str, heading: str, matches) -> NoReturn:
+    """Refuse a write under ``heading`` that several blocks match.
+
+    Taking the top one, or the first, would write into one of them by a rule
+    the caller cannot see; with a duplicate left by #159, into the wrong one.
+    Text from the graph goes out through repr(), so a control character in it
+    shows instead of acting on the terminal.
+    """
+    lines = [f"Several headings match {heading!r} on {page_name!r}; refusing to guess."]
+    for m in matches:
+        where = "at top level" if m.depth == 0 else f"depth {m.depth}  under {m.parent!r}"
+        lines.append(f"  {m.uuid}  {where}")
+    lines.append("Make it unique: merge one into the other with move-block, or remove one "
+                 "with remove-block (each needs its hash: get-block --id UUID --json). "
+                 "To write one block under a given heading: insert-block --child-of UUID.")
+    raise AmbiguousTarget("\n".join(lines), matches=[m.uuid for m in matches])
+
+
+def refuse_heading_in_content(roots, heading: str | None) -> None:
+    """Refuse content that holds ``heading`` itself, at any depth, when it is
+    written under that heading. A plain target is exempt: it matches at the
+    top of the page only, and the content goes below it."""
+    target = normalize_heading(heading or "")
+    if not HEADING_LINE.match(target):
+        return
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        if normalize_heading(node.get("content") or "") == target:
+            raise HeadingInContent(
+                f"The content holds the heading {heading!r} it is written under; written, "
+                "it would be a second one on the page. Remove it from the content.",
+                heading=heading)
+        stack.extend(node.get("children") or [])
+
+
+def _read_matches(api, page_name, heading, cached):
+    # The flag goes on only when it is off: stand-ins for the client that
+    # predate it keep working for every caller that reads the cache.
+    fresh = {} if cached else {"cached": False}
+    blocks = api.get_page_blocks_tree(page_name, **fresh) or []
+    return blocks, find_headings(blocks, heading)
+
+
+def find_similar_headings(blocks, heading: str) -> list:
+    """Headings at any depth with the text of ``heading`` at another level
+    (``### X`` for ``## X``), in page order: a heading that is about to be
+    created next to one of them is likely a wrong level, not a new heading.
+    Empty for a target that is no heading, which has no level."""
+    target = normalize_heading(heading)
+    if not HEADING_LINE.match(target):
+        return []
+    text = HEADING_LINE.sub("", target)
+    found = []
+
+    def walk(nodes, depth, parent):
+        for block in nodes or []:
+            if not isinstance(block, dict):
+                continue
+            content = block.get("content") or ""
+            line = normalize_heading(content)
+            if line != target and HEADING_LINE.match(line) and HEADING_LINE.sub("", line) == text:
+                found.append(HeadingMatch(block.get("uuid"), depth, parent, block))
+            walk(block.get("children"), depth + 1, content.split("\n", 1)[0])
+
+    walk(blocks, 0, None)
+    return found
+
+
+@dataclass(frozen=True)
+class HeadingResult:
+    """The heading a write goes under: found, or created by this write.
+    ``similar`` are the headings with its text at another level, named when
+    it was created (empty when it was found)."""
+    uuid: str
+    created: bool
+    similar: tuple = ()
+
+
+def similar_heading_note(similar) -> str:
+    """The sentence that names the first of ``similar``."""
+    first = similar[0]
+    more = f" and {len(similar) - 1} more" if len(similar) > 1 else ""
+    line = normalize_heading(first.block.get("content") or "")
+    return f"A heading with the same text exists at another level: {line!r} ({first.uuid}){more}"
+
+
+def heading_fields(result: HeadingResult | None) -> dict:
+    """The --json keys for the heading a write went under; none for a write
+    at the top of the page."""
+    if result is None:
+        return {}
+    fields = {"heading_created": result.created}
+    if result.similar:
+        fields["similar_heading"] = similar_heading_field(result.similar)
+    return fields
+
+
+def similar_heading_field(similar) -> dict:
+    """``similar_heading`` in --json: the first of ``similar``."""
+    first = similar[0]
+    return {"uuid": first.uuid, "content": normalize_heading(first.block.get("content") or "")}
+
+
+def lookup_heading(api, page_name: str, heading: str, *, cached: bool = True):
+    """``(uuid or None, similar)`` from one read, for a preview: the heading's
+    uuid, and when it is missing, the headings :func:`find_similar_headings`
+    names. Several matches are refused, as by :func:`find_heading`."""
+    blocks, matches = _read_matches(api, page_name, heading, cached)
+    if len(matches) > 1:
+        refuse_ambiguous_heading(page_name, heading, matches)
+    if matches:
+        return matches[0].uuid, ()
+    return None, tuple(find_similar_headings(blocks, heading))
+
+
 def find_heading(api, page_name: str, heading: str, *, cached: bool = True) -> str | None:
     """Find an existing heading block's UUID on a page; never create one.
 
@@ -86,15 +263,13 @@ def find_heading(api, page_name: str, heading: str, *, cached: bool = True) -> s
     to the graph, which is the one thing --dry-run promises not to do.
 
     Returns the UUID, or None if no block on the page matches the heading.
+    Several matches are refused (AmbiguousTarget), for the preview as for
+    the run.
     """
-    target = normalize_heading(heading)
-    # The flag goes on only when it is off: stand-ins for the client that
-    # predate it keep working for every caller that reads the cache.
-    fresh = {} if cached else {"cached": False}
-    for block in api.get_page_blocks_tree(page_name, **fresh) or []:
-        if normalize_heading(block.get("content", "")) == target:
-            return block.get("uuid")
-    return None
+    _, matches = _read_matches(api, page_name, heading, cached)
+    if len(matches) > 1:
+        refuse_ambiguous_heading(page_name, heading, matches)
+    return matches[0].uuid if matches else None
 
 
 def find_upsert_target(api, page_name: str, under_heading: str, upsert_heading: str):
@@ -119,29 +294,41 @@ def find_upsert_target(api, page_name: str, under_heading: str, upsert_heading: 
                           and normalize_heading(child.get("content", "")) == target]
 
 
-def find_or_create_heading(api, page_name: str, heading: str, *, keep_last: bool = False) -> str:
-    """Find heading block UUID on page, create if missing.
+def find_or_create_heading(api, page_name: str, heading: str, *,
+                           keep_last: bool = False) -> HeadingResult:
+    """Find heading block on page, create if missing, and say so.
 
     Matches existing headings tolerantly via :func:`normalize_heading` so that
-    renderer macros and whitespace variations do not cause spurious duplicates.
+    renderer macros and whitespace variations do not cause spurious duplicates,
+    at any depth (:func:`find_headings`); several matches are refused.
 
-    Returns the UUID of the heading block. A heading Logseq does not create
-    raises WriteNotVerified from the API; the callers once wrote to the top of
-    the page instead, with a warning (removed once every write was proven).
+    Returns a :class:`HeadingResult`. A heading that is created is reported
+    on stderr, with the heading of the same text at another level if there
+    is one: created silently, a typo or a wrong level once left a second
+    heading nobody noticed (#159). The lookup, the refusal and the similar
+    headings share one read. A heading Logseq does not create raises
+    WriteNotVerified from the API; the callers once wrote to the top of the
+    page instead, with a warning (removed once every write was proven).
 
     A heading that is missing is a write at the end of the page like any
     other, so with ``keep_last`` (``[graph] keep_empty_blocks_last``) it goes
     directly before the empty blocks that end the page (#110).
     """
-    found = find_heading(api, page_name, heading)
+    found, similar = lookup_heading(api, page_name, heading)
     if found:
-        return found
+        return HeadingResult(found, False)
+    uuid = None
     if keep_last:
         uuids, _ = before_first_empty(api, [{"content": heading, "children": []}],
                                       page_name=page_name)
         if uuids:
-            return uuids[0]
-    return api.append_block_in_page(page_name, heading)["uuid"]
+            uuid = uuids[0]
+    if uuid is None:
+        uuid = api.append_block_in_page(page_name, heading)["uuid"]
+    print_note(f"Created heading {heading!r} on {page_name!r}.")
+    if similar:
+        print_note(similar_heading_note(similar))
+    return HeadingResult(uuid, True, similar)
 
 
 def first_empty_under(api, nodes: list, page_name: str, heading: str | None):

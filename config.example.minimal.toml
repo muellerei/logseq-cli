@@ -8,8 +8,8 @@
 [journal]
 
 # Used by add-journal-block, add-journal-content and add-block-ref when
-# neither --under-heading nor --top-level is given. The heading is created if
-# the journal page does not have it yet.
+# neither --under-heading nor --top-level is given. The heading is found at any
+# depth, and created, with a note, if the journal page does not have it yet.
 #
 # Drop this line (or the whole file) and entries are appended at the top level
 # of the journal page instead.

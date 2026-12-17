@@ -97,10 +97,10 @@ graph.
 | Command | Description |
 |---------|-------------|
 | `get-all-pages` | List all pages |
-| `get-page --page NAME [--no-backlinks] [--resolve-refs] [--with-ids] [--heading "## X"] [--outline] [--max-chars N] [--from-block UUID] [--format markdown]` | Page content with backlinks; optionally inline `((uuid))` refs or prefix UUIDs per line. `--no-backlinks` skips the backlink lookup, `--heading` returns only that section (searched recursively) and fails when the page has no such heading. `--outline` lists the headings with their uuids; `--max-chars` cuts the output to size and `--from-block` continues it — see [Bounded output](../README.md#bounded-output). With `--resolve-refs`, a ref whose target was deleted is named on stderr — on stdout it renders exactly like an unresolved one. `--json` blocks carry `hash` (as in `get-block`), children included, computed before `--resolve-refs`; the backlinks carry none, and the text output shows none |
+| `get-page --page NAME [--no-backlinks] [--resolve-refs] [--with-ids] [--heading "## X"] [--outline] [--max-chars N] [--from-block UUID] [--format markdown]` | Page content with backlinks; optionally inline `((uuid))` refs or prefix UUIDs per line. `--no-backlinks` skips the backlink lookup, `--heading` returns only that section and fails when the page has no such heading: a heading (`## X`) is found at any depth, plain text at the top level only, and with several matches all sections are shown, with a warning on stderr. `--outline` lists the headings with their uuids; `--max-chars` cuts the output to size and `--from-block` continues it — see [Bounded output](../README.md#bounded-output). With `--resolve-refs`, a ref whose target was deleted is named on stderr — on stdout it renders exactly like an unresolved one. `--json` blocks carry `hash` (as in `get-block`), children included, computed before `--resolve-refs`; the backlinks carry none, and the text output shows none |
 | `get-block --id UUID [--no-children]` | Block by UUID; `--no-children` returns the block alone. Text output starts with `Page: <name>` and `Parent: <uuid>`, or `Parent: (page)` directly under the page; the uuid works as the next `--id`. `--json` is Logseq's answer with page and parent as database ids, plus `hash` on the block and on each child block, and `tree_hash` (block and all descendants, content and order) on the block itself unless `--no-children`. The hash ignores collapsing, `id::` and `CLOCK` lines; it changes with text, marker, properties and `State "DONE"` lines. Text output shows neither |
 | `find-block --content TEXT [--page NAME] [--regex] [--first \| --limit N \| --exactly-one] [--with-children \| --uuid-only]` | Find blocks by content. `--uuid-only` prints bare uuids, one per line, and fails on no match. `--exactly-one` fails unless exactly one block matches and lists the matches otherwise; use it for a block to write to, `U=$(... --exactly-one --uuid-only)`, where `--first` would pick one of several. A common word matches thousands of blocks, so `--limit N` caps the output and the number withheld goes to stderr; `--first` is the same with N=1. `--with-children` prints each match with its sub-blocks indented, instead of guessing a line count with `get-page \| grep -A<n>`; costs one extra read per match, capped at 25 with the remainder reported. `--json` matches carry `hash` (as in `get-block`), and their children with `--with-children`; the text output shows none |
-| `get-journal-range --from DATE --to DATE [--resolve-refs] [--tail N] [--limit N] [--heading "## Log"] [--max-chars N] [--from-block UUID]` | Batch journal read; parallel (5 workers default). `--tail/--limit/--heading/--max-chars` bound the output, `--from-block` continues a cut one — see [Bounded output](../README.md#bounded-output). `--json` blocks carry `hash` (as in `get-block`), children included, computed before `--resolve-refs`; the text output shows none |
+| `get-journal-range --from DATE --to DATE [--resolve-refs] [--tail N] [--limit N] [--heading "## Log"] [--max-chars N] [--from-block UUID]` | Batch journal read; parallel (5 workers default). `--tail/--limit/--heading/--max-chars` bound the output (`--heading` as in `get-page`, with one warning per day that has the heading more than once), `--from-block` continues a cut one — see [Bounded output](../README.md#bounded-output). `--json` blocks carry `hash` (as in `get-block`), children included, computed before `--resolve-refs`; the text output shows none |
 | `search-pages --query TEXT` | Case-insensitive name search |
 | `get-backlinks --page NAME [--with-context] [--limit N]` | Pages linking to NAME. `--with-context` also shows the blocks that do the linking — they arrive with the same API call, so it costs no extra read; `--limit` (default 3) caps the blocks per page and reports the remainder; `0` keeps all |
 | `get-journal-summary --range RANGE [--no-content]` | Journal summary (today, this week, last 30 days). `--no-content` drops the per-day bodies |
@@ -223,6 +223,19 @@ TREE=$(logseq-cli add-journal-block --under-heading "## Log" --upsert-heading "#
 ```
 
 ## Previews and refusals
+
+**Writing under a heading.** `--under-heading` on `add-journal-block`,
+`add-journal-content`, `add-note-content` and `add-block-ref` finds the heading
+at any depth on the page; plain text such as `Notes` matches at the top level
+only. Several matches are refused with `ambiguous` before any write, also
+under `--dry-run`, and the message, which starts with "Several headings match",
+names each match with its depth and parent and how to make the page unique. A
+heading that is missing is created, with a note on stderr; when a heading with
+the same text exists at another level (`### X` for `## X`), the note names it.
+Under `--json` a write under a heading carries `heading_created`, and
+`similar_heading` (`uuid`, `content`) when one was named. Content that holds
+the heading it is written under is refused with `heading_in_content`, since it
+would be a second one on the page.
 
 Every command that writes takes `--dry-run`. What the previews show, and the
 checks that refuse a write, command by command. With `read_only` on, a preview

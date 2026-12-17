@@ -19,6 +19,16 @@ file carries most of the reasoning behind the tool.
   characters) next to `writes_landed`, read back by uuid when the failure is
   reported.
 
+- `heading_created` and `similar_heading` in the `--json` of a write under
+  a heading, and a note on stderr when the heading was created: `Created
+  heading '## Log' on '...'`, plus the heading with the same text at another
+  level when there is one (`### Log` for `## Log`), which usually means the
+  level was wrong. A missing heading was created without a word before, so a
+  typo left a second heading nobody noticed (#159).
+- `heading_in_content`: content written under a heading that holds that
+  heading itself is refused. Written, it would be a second one on the page,
+  and the next write under it would be refused as ambiguous.
+
 ### Changed
 
 - An option that takes one value, given twice, is refused with a usage
@@ -53,7 +63,33 @@ file carries most of the reasoning behind the tool.
   under `--json`. Before, they were plain `Error:` lines without a reason, and
   `move-block` and `copy-block` said "Block not found." without one (#156).
 
+- **Pages with a heading twice now refuse writes under it.** `--under-heading`
+  on `add-journal-block`, `add-journal-content`, `add-note-content` and
+  `add-block-ref` (and `--upsert-heading`'s heading) refuses with `ambiguous`
+  when several headings match, at any depth, before any write and under
+  `--dry-run` too. The message names each match with its depth and parent, and
+  how to make the page unique. Pages that got a second heading from the bug
+  fixed below refuse until one is merged or removed: that is how to find
+  them. A page whose sections repeat a sub-heading (`### Notes` under `## Work`
+  and under `## Home`) is no longer written by `--under-heading "### Notes"`;
+  `insert-block --child-of` writes there. Two writers creating the same missing
+  heading at the same moment can still leave two, which the next write then
+  refuses.
+- `get-page --heading` and `get-journal-range --heading` show every section
+  that matches, in page order, with a warning on stderr per page, instead of
+  the first one only; exit stays zero. A plain-text target such as `Notes`
+  matches at the top level only, as the writers always did: before, a bullet
+  of that text deep in the tree was returned as the section.
+
 ### Fixed
+
+- `--under-heading` found a heading only at the top of the page. A heading
+  under another block (`### Today` under a `## ...` block) was not found,
+  and the command created a second one at the end of the page and wrote under
+  it, with exit zero (#159). Found in daily use, when an agent's entry landed
+  under such a duplicate. One walk over the tree now serves every writer
+  and the readers, at any depth, with no extra request; the readers had their
+  own recursive search, so reading and writing disagreed on the same page.
 
 - A tree written in one call (`insert-block --tree`/`--tree-file`, the tree
   forms of `add-journal-content`, `add-note-content` and `add-journal-block`,
