@@ -26,7 +26,7 @@ from logseq_cli.blocktext import BLOCK_REF_RE, PROPERTY_LINE_RE, block_hash, sto
 from logseq_cli.headings import (
     HeadingResult, find_or_create_heading, find_upsert_target, lookup_heading,
     refuse_heading_in_content,
-    similar_heading_field, similar_heading_note,
+    similar_heading_fields, similar_heading_note,
 )
 from logseq_cli.notes import print_note
 from logseq_cli.lookup import incoming_block_refs, refs_refusal
@@ -121,13 +121,13 @@ def _choose_upsert_target(api, page, heading, upsert):
     the cache: the answer decides which block is overwritten. Several matches
     are refused rather than the first taken, since the caller could not tell
     which one was replaced."""
-    heading_uuid, matches = find_upsert_target(api, page, heading, upsert.heading)
+    heading_uuid, matches, similar = find_upsert_target(api, page, heading, upsert.heading)
     if len(matches) > 1:
         raise AmbiguousTarget(
             f"{len(matches)} blocks under '{heading}' match '{upsert.heading}'; refusing to "
             "guess which one to replace. Remove or rename all but one, or update the one "
             "meant with update-block --id.", matches=matches)
-    return heading_uuid, (matches[0] if matches else None)
+    return heading_uuid, (matches[0] if matches else None), similar
 
 
 # The text names where the tree hash comes from: an upsert's own --dry-run
@@ -267,7 +267,7 @@ def plan_section_write(api, page: str, heading: str | None, values, *, page_exis
     anchor = None
     similar = ()
     if path == "upsert":
-        heading_uuid, target = _choose_upsert_target(api, page, heading, upsert)
+        heading_uuid, target, similar = _choose_upsert_target(api, page, heading, upsert)
         up = _plan_upsert(api, target, roots, upsert, heading)
         # A block to update is written in place; only one that is not there
         # yet goes at the end of the heading, before the empty blocks there.
@@ -297,8 +297,8 @@ def plan_fields(plan: SectionPlan) -> dict:
     fields = {"would_create_page": plan.would_create_page,
               "would_create_heading": plan.would_create_heading,
               **would_go_before_fields(plan.anchor)}
-    if plan.would_create_heading and plan.similar:
-        fields["similar_heading"] = similar_heading_field(plan.similar)
+    if plan.would_create_heading:
+        fields.update(similar_heading_fields(plan.similar))
     up = plan.upsert
     if up is not None:
         fields["action"] = up.action

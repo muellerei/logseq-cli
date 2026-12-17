@@ -30,7 +30,7 @@ from logseq_cli.dates import parse_date_keyword
 from logseq_cli.group import cli
 from logseq_cli.headings import (
     UNDER_HEADING_HELP, first_empty_under, find_or_create_heading, heading_fields, lookup_heading,
-    similar_heading_field, similar_heading_note,
+    similar_heading_fields, similar_heading_note,
 )
 from logseq_cli.ids import (
     BlockIdError,
@@ -910,7 +910,7 @@ def add_block_ref(ctx, source_id, journal_date, page, under_heading, dry_run, as
                     "source_content": source_content,
                     "would_create_page": would_create_page,
                     "would_create_heading": bool(under_heading) and not heading_exists,
-                    **({"similar_heading": similar_heading_field(similar)} if similar else {}),
+                    **similar_heading_fields(similar),
                     **would_go_before_fields(would_anchor),
                     "dry_run": True}, True)
         else:

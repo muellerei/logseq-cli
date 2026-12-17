@@ -146,7 +146,8 @@ Examples:
 Notes:
   --resolve-refs puts what Logseq shows of each ((uuid)) block-ref, and its page, in its place.
   --with-ids prefixes each line with the block UUID (replaces --json | jq).
-  --heading returns only the matching heading-block + its children.
+  --heading returns only the matching heading-block + its children; with
+  several matches, all sections, with a warning.
   --outline lists the headings with their UUIDs, the page's table of contents;
   with --heading, the outline of that section.
   --max-chars cuts the blocks so the output fits, in the format printed. The
@@ -635,7 +636,8 @@ Examples:
     --under-heading "## Roadmap" --content "Phase 2 - Kickoff"
 Note:
   Counterpart of add-journal-block --under-heading for non-journal pages.
-  Heading is created if missing.
+  The heading is found at any depth, created if missing (with a note), and
+  refused when several headings match.
   id:: lines are dropped unless --keep-ids is given, and the command says so;
   text that is nothing but id:: lines is refused.
   An id:: line inside a code block (``` or ~~~) is code and is written as is.

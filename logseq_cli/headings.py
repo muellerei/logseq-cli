@@ -105,6 +105,11 @@ class HeadingMatch:
     parent: str | None  # the parent's first line; None at the top
     block: dict         # the block with its children, for a section read
 
+    @property
+    def line(self) -> str:
+        """The block's first line, normalized: how it is compared and shown."""
+        return normalize_heading(self.block.get("content") or "")
+
 
 def find_headings(blocks, heading: str) -> list:
     """Every block in ``blocks`` that matches ``heading``, in page order.
@@ -122,7 +127,12 @@ def find_headings(blocks, heading: str) -> list:
     target = normalize_heading(heading)
     if not target:
         return []
-    deep = bool(HEADING_LINE.match(target))
+    return _walk(blocks, lambda line: line == target, deep=bool(HEADING_LINE.match(target)))
+
+
+def _walk(blocks, matches, *, deep: bool) -> list:
+    """The blocks whose first line ``matches``, in page order, below the top
+    only when ``deep``."""
     found = []
 
     def walk(nodes, depth, parent):
@@ -130,7 +140,7 @@ def find_headings(blocks, heading: str) -> list:
             if not isinstance(block, dict):
                 continue
             content = block.get("content") or ""
-            if normalize_heading(content) == target:
+            if matches(normalize_heading(content)):
                 found.append(HeadingMatch(block.get("uuid"), depth, parent, block))
             if deep:
                 walk(block.get("children"), depth + 1, content.split("\n", 1)[0])
@@ -192,20 +202,8 @@ def find_similar_headings(blocks, heading: str) -> list:
     if not HEADING_LINE.match(target):
         return []
     text = HEADING_LINE.sub("", target)
-    found = []
-
-    def walk(nodes, depth, parent):
-        for block in nodes or []:
-            if not isinstance(block, dict):
-                continue
-            content = block.get("content") or ""
-            line = normalize_heading(content)
-            if line != target and HEADING_LINE.match(line) and HEADING_LINE.sub("", line) == text:
-                found.append(HeadingMatch(block.get("uuid"), depth, parent, block))
-            walk(block.get("children"), depth + 1, content.split("\n", 1)[0])
-
-    walk(blocks, 0, None)
-    return found
+    return _walk(blocks, lambda line: (line != target and bool(HEADING_LINE.match(line))
+                                       and HEADING_LINE.sub("", line) == text), deep=True)
 
 
 @dataclass(frozen=True)
@@ -222,8 +220,8 @@ def similar_heading_note(similar) -> str:
     """The sentence that names the first of ``similar``."""
     first = similar[0]
     more = f" and {len(similar) - 1} more" if len(similar) > 1 else ""
-    line = normalize_heading(first.block.get("content") or "")
-    return f"A heading with the same text exists at another level: {line!r} ({first.uuid}){more}"
+    return (f"A heading with the same text exists at another level: {first.line!r} "
+            f"({first.uuid}){more}")
 
 
 def heading_fields(result: HeadingResult | None) -> dict:
@@ -231,16 +229,14 @@ def heading_fields(result: HeadingResult | None) -> dict:
     at the top of the page."""
     if result is None:
         return {}
-    fields = {"heading_created": result.created}
-    if result.similar:
-        fields["similar_heading"] = similar_heading_field(result.similar)
-    return fields
+    return {"heading_created": result.created, **similar_heading_fields(result.similar)}
 
 
-def similar_heading_field(similar) -> dict:
-    """``similar_heading`` in --json: the first of ``similar``."""
-    first = similar[0]
-    return {"uuid": first.uuid, "content": normalize_heading(first.block.get("content") or "")}
+def similar_heading_fields(similar) -> dict:
+    """``similar_heading`` in --json, the first of ``similar``; none without."""
+    if not similar:
+        return {}
+    return {"similar_heading": {"uuid": similar[0].uuid, "content": similar[0].line}}
 
 
 def lookup_heading(api, page_name: str, heading: str, *, cached: bool = True):
@@ -273,7 +269,7 @@ def find_heading(api, page_name: str, heading: str, *, cached: bool = True) -> s
 
 
 def find_upsert_target(api, page_name: str, under_heading: str, upsert_heading: str):
-    """Which block ``--upsert-heading`` replaces: ``(heading_uuid, matches)``.
+    """Which block ``--upsert-heading`` replaces: ``(heading_uuid, matches, similar)``.
 
     The one choice the live run and the preview share, so a preview cannot
     name another block than the run writes. It reads without the cache, since
@@ -282,16 +278,17 @@ def find_upsert_target(api, page_name: str, under_heading: str, upsert_heading: 
     existence. ``heading_uuid`` is None when the page has no such heading;
     ``matches`` are the uuids of the heading's children that match, every one
     of them, so that the caller can refuse more than one instead of taking the
-    first.
+    first. ``similar`` names, for a missing heading, the headings with its
+    text at another level (:func:`find_similar_headings`), from the same read.
     """
-    heading_uuid = find_heading(api, page_name, under_heading, cached=False)
+    heading_uuid, similar = lookup_heading(api, page_name, under_heading, cached=False)
     if not heading_uuid:
-        return None, []
+        return None, [], similar
     heading_block = api.get_block(heading_uuid, include_children=True, cached=False)
     target = normalize_heading(upsert_heading)
     return heading_uuid, [child.get("uuid") for child in (heading_block or {}).get("children") or []
                           if isinstance(child, dict)
-                          and normalize_heading(child.get("content", "")) == target]
+                          and normalize_heading(child.get("content", "")) == target], ()
 
 
 def find_or_create_heading(api, page_name: str, heading: str, *,

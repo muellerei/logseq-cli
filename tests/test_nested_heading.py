@@ -394,3 +394,16 @@ def test_the_readers_help_names_the_heading_rule(command):
     text = _help(command)
     heading = text[text.index("--heading TEXT"):]
     assert "top level" in heading and "all sections" in heading
+
+
+def test_the_upsert_preview_names_the_same_text_at_another_level(monkeypatch):
+    double = _double(monkeypatch, {DAY: NESTED})
+    nested = double.uuid_of("### Must today")
+    result = _run(["add-journal-block", *DATE, "--under-heading", "## Must today",
+                   "--upsert-heading", "#### Focus", "--content", "#### Focus", "--dry-run",
+                   "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["would_create_heading"] is True
+    assert payload["similar_heading"]["uuid"] == nested
+    assert double.writes() == []
