@@ -16,7 +16,7 @@ import re
 
 from logseq_cli.blocktext import (BLOCK_REF_RE, PLANNING_LINE_RE, PROPERTY_LINE_RE,
                                   code_block_lines, is_fence, property_line_mask)
-from logseq_cli.headings import normalize_heading
+from logseq_cli.headings import HEADING_LINE, find_headings, normalize_heading
 from logseq_cli.outlinetext import bullet_lines
 
 
@@ -27,7 +27,6 @@ from logseq_cli.outlinetext import bullet_lines
 # text (as in blocktext.code_block_lines). So do property lines before any
 # text. A heading's #s are not part of its title.
 _UNTITLED = re.compile(r'(?:>|\|.*\|[ \t]*$|(?:-{3,}|\*{3,})[ \t]*$|<[a-z!/])', re.IGNORECASE)
-_HEADING = re.compile(r'^#+[ \t]+')
 
 
 def _has_title(text: list, fence_left_open: bool) -> bool:
@@ -68,7 +67,7 @@ def ref_text(content: str) -> str:
         return " ".join(line.strip() for line in text)
     dates = [line.strip() for line, is_code in zip(text[1:], code[1:])
              if not is_code and PLANNING_LINE_RE.match(line)]
-    return " ".join([_HEADING.sub("", text[0].strip()), *dates])
+    return " ".join([HEADING_LINE.sub("", text[0].strip()), *dates])
 
 
 def _resolve_single_ref(api, uuid: str, dead: list = None) -> str:
@@ -218,22 +217,30 @@ def blocks_with_ids(blocks, indent=0, first_line=False):
     return "\n".join(lines)
 
 def extract_section(blocks, heading_text):
-    """Return the block matching heading_text (with its children), searched recursively.
+    """The sections of ``heading_text``: each matching block with its children,
+    in page order, found as the writers find them (:func:`find_headings`).
 
-    Uses :func:`normalize_heading` so renderer macros (e.g. ``{{renderer :todomaster}}``)
-    and whitespace variations on the stored block do not prevent a match.
+    Every match is returned, not the first: a page with a heading twice shows
+    both, and the command warns. A match inside another match is no section
+    of its own, since it is printed with the outer one already.
     """
-    target = normalize_heading(heading_text)
-    for block in blocks:
-        content = block.get("content") or ""
-        if normalize_heading(content) == target:
-            return [block]
-        children = block.get("children", [])
-        if children:
-            result = extract_section(children, heading_text)
-            if result:
-                return result
-    return []
+    sections, inside = [], set()
+    for match in find_headings(blocks, heading_text):
+        if id(match.block) in inside:
+            continue
+        sections.append(match.block)
+        stack = list(match.block.get("children") or [])
+        while stack:
+            child = stack.pop()
+            if isinstance(child, dict):
+                inside.add(id(child))
+                stack.extend(child.get("children") or [])
+    return sections
+
+
+def several_sections_note(heading: str, page: str, count: int) -> str:
+    """The warning a read prints when ``heading`` matched ``count`` > 1 times."""
+    return f"Several headings match {heading!r} on {page!r}: {count} sections shown"
 
 def is_heading_block(block) -> bool:
     """Whether Logseq reads the block as a heading.

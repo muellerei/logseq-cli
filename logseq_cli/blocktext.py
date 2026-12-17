@@ -626,20 +626,6 @@ def _labelled_blocks(tree: list, label: str):
             yield from _labelled_blocks(node.get("children"), label)
 
 
-def refuse_split_heading(heading: str, *, command: str) -> None:
-    """:func:`refuse_split_block` for the heading ``command`` writes a block
-    under (--under-heading, or its default from the config or
-    LOGSEQ_JOURNAL_HEADING). It is a block of its own, and may be written
-    first, so it is checked before the command writes anything."""
-    if heading:
-        refuse_split_block(heading, command=command, where="The heading",
-                           ways="  - name one heading          -> a single line, "
-                                "such as \"## Log\"")
-        # Checked here too, not only in LogseqAPI: by the time the heading is
-        # written, the page it goes on may have been created (#56).
-        refuse_id_lines(heading, where="The heading")
-
-
 def refuse_split_property(key: str, value) -> None:
     """Refuse a property value with a line break in it.
 

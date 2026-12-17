@@ -58,6 +58,13 @@ class AmbiguousTarget(WriteRefused):
     reason = "ambiguous"
 
 
+class HeadingInContent(WriteRefused):
+    """The content holds the heading it is written under: written, it would
+    be a second such heading on the page, and the next write under it would
+    be refused as ambiguous. Field: heading."""
+    reason = "heading_in_content"
+
+
 class BlockRefsInto(WriteRefused):
     """((block-refs)) from elsewhere point into blocks the write would remove
     (add-journal-block --upsert-heading replacing children). Field: refs."""

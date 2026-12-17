@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import click
 
 from logseq_cli.blockprops import REF_TARGET_ID_NOTE
-from logseq_cli.blocktext import refuse_split_heading, refuse_split_tree, with_hashes_in, without_block_ids
+from logseq_cli.blocktext import refuse_split_tree, with_hashes_in, without_block_ids
 from logseq_cli.cliinput import content_or_file, read_content_file, require_content
 from logseq_cli.config import keep_empty_blocks_last, load_config, resolve_heading
 from logseq_cli.dates import (
@@ -18,6 +18,10 @@ from logseq_cli.dates import (
 )
 from logseq_cli.group import cli
 from logseq_cli.headings import (
+    READ_HEADING_HELP,
+    UNDER_HEADING_HELP,
+    heading_fields,
+    refuse_split_heading,
     strip_title_heading,
 )
 from logseq_cli.ids import (
@@ -60,6 +64,7 @@ from logseq_cli.render import (
     count_unresolved_refs,
     extract_page_links,
     extract_section,
+    several_sections_note,
     first_uuids,
     process_blocks,
     resolve_refs_in_blocks,
@@ -177,7 +182,7 @@ Notes:
 @click.option("--resolve-refs", is_flag=True, help="Replace ((uuid)) block references with what Logseq shows, on one line: the target's first line (its body if it has none) and its page")
 @click.option("--tail", "tail", default=None, type=int, help="Only the newest N journal days of the range, 1 or greater (applied before fetching)")
 @click.option("--limit", "limit", default=None, type=int, help="Only the oldest N journal days of the range, 1 or greater (applied before fetching)")
-@click.option("--heading", default=None, help="Return only the section under this heading per day (e.g. '## Log')")
+@click.option("--heading", default=None, help="Return only the section under this heading per day (e.g. '## Log'). " + READ_HEADING_HELP)
 @click.option("--max-chars", "max_chars", type=int, default=None, help="Cut the blocks so the output fits in N characters, 1 or greater, oldest day first. The cut falls between blocks; what is withheld is reported on stderr and, with --json, as 'withheld'/'cut' fields on the day it fell in. Day headers are not cut")
 @click.option("--from-block", "from_block", default=None, help="Start at this block, as named by a --max-chars note: days and blocks before it are skipped, its ancestors kept as context")
 @click.option("--format", "output_format", type=click.Choice(["text", "markdown"]), default="text", help="Output format: text (default) or markdown")
@@ -247,12 +252,17 @@ def get_journal_range(ctx, from_date, to_date, resolve_refs, tail, limit, headin
         worker_setting = 5
     max_workers = min(16, max(1, worker_setting))
 
+    # The number of sections per day goes back beside the entry, not in it:
+    # the workers run in a thread pool, where a note has no click context,
+    # and a field in the entry would reach the --json output.
     def _fetch_one(target):
         d, page_name = target
+        sections = 0
         try:
             blocks = api.get_page_blocks_tree(page_name)
             if heading and blocks:
                 blocks = extract_section(blocks, heading)
+                sections = len(blocks)
             if as_json:
                 # From the content as stored: before --resolve-refs rewrites
                 # the text. The cut hands back the stored blocks, so only the
@@ -264,27 +274,31 @@ def get_journal_range(ctx, from_date, to_date, resolve_refs, tail, limit, headin
                 "date": d.strftime("%Y-%m-%d"),
                 "page": page_name,
                 "blocks": blocks or [],
-            }
+            }, sections
         except Exception as exc:
             return {
                 "date": d.strftime("%Y-%m-%d"),
                 "page": page_name,
                 "blocks": [],
                 "error": f"{type(exc).__name__}: {exc}",
-            }
+            }, 0
 
     if not targets:
-        entries = []
+        fetched_pairs = []
     elif max_workers == 1 or len(targets) == 1:
-        entries = [_fetch_one(t) for t in targets]
+        fetched_pairs = [_fetch_one(t) for t in targets]
     else:
-        entries = []
+        fetched_pairs = []
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = [executor.submit(_fetch_one, t) for t in targets]
             for future in as_completed(futures):
-                entries.append(future.result())
+                fetched_pairs.append(future.result())
 
-    entries.sort(key=lambda e: e["date"])
+    fetched_pairs.sort(key=lambda pair: pair[0]["date"])
+    entries = [entry for entry, _ in fetched_pairs]
+    for entry, sections in fetched_pairs:
+        if sections > 1:
+            print_note(several_sections_note(heading, entry["page"], sections))
     # Counted before --max-chars can cut a failed day from view: the read did
     # not complete either way.
     unread = [e["date"] for e in entries if e.get("error")]
@@ -513,10 +527,11 @@ Notes:
 @click.option("--content", "contents", multiple=True, help="Block content (repeatable for batch: --content 'text1' --content 'text2')")
 @click.option("--content-file", "content_file", default=None, help="Read block content from a file and insert it as a tree (multiple flush '- ' roots allowed). Mutually exclusive with --content.")
 @click.option("--date", default=None, help="Date (YYYY-MM-DD), defaults to today")
-@click.option("--under-heading", default=None, help="Insert as child of this heading (e.g. '## Log'). Creates heading if missing. Default from LOGSEQ_JOURNAL_HEADING env var, or top-level if unset.")
+@click.option("--under-heading", default=None, help="Insert as child of this heading (e.g. '## Log'). Default from LOGSEQ_JOURNAL_HEADING env var, or top-level if unset. " + UNDER_HEADING_HELP)
 @click.option("--upsert-heading", default=None,
               help="Find the child block under --under-heading that matches this heading and replace it; create it if none matches. "
-                   "Two matches are refused (ambiguous). When the content's first block has children, they replace the block's "
+                   "The --under-heading is found at any depth, and refused when several headings match; "
+                   "two matching children are refused as well (ambiguous). When the content's first block has children, they replace the block's "
                    "children (see below).")
 @click.option("--expect-hash", "expect_hash", default=None,
               help="With --upsert-heading: refuse, without writing, unless the block it replaces is still the one this hash was read "
@@ -744,7 +759,8 @@ def add_journal_block(ctx, contents, content_file, date, under_heading, upsert_h
             result = {"page": page_name, "date": str(d), "position": position, "blocks": n,
                       **uuid_fields([u for u in [root_uuid or plan.upsert.target] if u]),
                       **before_empty_fields(ahead_of), "status": written.status,
-                      "children_removed": written.children_removed}
+                      "children_removed": written.children_removed,
+                      **heading_fields(written.heading)}
             if written.hash:
                 result["hash"] = written.hash
             if written.tree_hash:
@@ -764,7 +780,8 @@ def add_journal_block(ctx, contents, content_file, date, under_heading, upsert_h
         result = written.result
         if as_json:
             output({"page": page_name, "date": str(d), "position": position, "result": result,
-                    **uuid_fields(uuids), **before_empty_fields(ahead_of)}, True)
+                    **uuid_fields(uuids), **before_empty_fields(ahead_of),
+                    **heading_fields(written.heading)}, True)
         else:
             click.echo(f"Added block to journal: {page_name} ({position}){suffix}")
             # Before the preview: the content may itself contain "uuid: ...".
@@ -778,7 +795,8 @@ def add_journal_block(ctx, contents, content_file, date, under_heading, upsert_h
         position = f"under '{under_heading}'" if written.heading_uuid else "top-level"
     if as_json:
         output({"page": page_name, "date": str(d), "position": position, "blocks_added": len(uuids),
-                **uuid_fields(uuids), **before_empty_fields(ahead_of)}, True)
+                **uuid_fields(uuids), **before_empty_fields(ahead_of),
+                **heading_fields(written.heading)}, True)
     else:
         click.echo(f"Added {len(uuids)} block(s) to journal: {page_name} ({position}){suffix}")
         if uuids:
@@ -788,7 +806,7 @@ def add_journal_block(ctx, contents, content_file, date, under_heading, upsert_h
 @cli.command("add-journal-content", cls=WriteCommand, reads_content_as_outline=True, epilog="""\b
 Example:
   logseq-cli --token TOKEN add-journal-content \\
-    --content "- ## Log\\n\\t- 14:30 Meeting [[Bob]]" --date $(date +%Y-%m-%d)
+    --content "- 14:30 Meeting [[Bob]]\\n\\t- agreed on the plan" --date $(date +%Y-%m-%d)
 Note:
   Same heading logic as add-journal-block. Prefer add-journal-block for most
   cases. add-journal-content always reads its content as a tree;
@@ -813,7 +831,7 @@ Note:
 @click.option("--content", default=None, help="Hierarchical content to add; this or --content-file is required")
 @click.option("--content-file", "content_file", default=None, help="Read --content from this file instead ('-' reads stdin), so apostrophes, quotes and umlauts need no shell quoting. Mutually exclusive with --content")
 @click.option("--date", default=None, help="Date (YYYY-MM-DD), defaults to today")
-@click.option("--under-heading", default=None, help="Insert under this heading (e.g. '## Log'). Creates heading if missing. Default from LOGSEQ_JOURNAL_HEADING env var, or top-level if unset.")
+@click.option("--under-heading", default=None, help="Insert under this heading (e.g. '## Log'). Default from LOGSEQ_JOURNAL_HEADING env var, or top-level if unset. " + UNDER_HEADING_HELP)
 @click.option("--top-level", is_flag=True, help="Add as top-level content (ignore --under-heading and env var)")
 @click.option("--dry-run", is_flag=True, help="Show what would be written without making changes")
 @click.option("--keep-ids", "keep_ids", is_flag=True, help="Keep the id:: values in the content instead of letting Logseq mint new ones, for moving or restoring an outline; an id only a ((ref)) still holds is restored, so the ref resolves again. Refused before any write: an id a block or page still has, a repeated or malformed one, two in one block")
@@ -893,7 +911,7 @@ def add_journal_content(ctx, content, content_file, date, under_heading, top_lev
     n = len(uuids)
     if as_json:
         output({"page": page_name, "date": str(d), "position": position, "blocks_added": n, "content_added": True, **uuid_fields(uuids),
-                **before_empty_fields(ahead_of)}, True)
+                **before_empty_fields(ahead_of), **heading_fields(written.heading)}, True)
     else:
         click.echo(f"Added {n} block(s) to journal: {page_name} ({position})"
                    f"{BEFORE_EMPTY_SUFFIX if ahead_of else ''}")

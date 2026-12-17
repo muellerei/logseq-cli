@@ -13,7 +13,6 @@ from logseq_cli.blocktext import (
     property_line_mask,
     refuse_id_lines,
     refuse_split_block,
-    refuse_split_heading,
     refuse_split_tree,
     tree_hash,
     unwrap_block_id,
@@ -28,7 +27,16 @@ from logseq_cli.cliinput import (
 from logseq_cli.config import keep_empty_blocks_last, load_config, resolve_heading
 from logseq_cli.dates import parse_date_keyword
 from logseq_cli.group import cli
-from logseq_cli.headings import first_empty_under, find_heading, find_or_create_heading
+from logseq_cli.headings import (
+    UNDER_HEADING_HELP,
+    first_empty_under,
+    find_or_create_heading,
+    heading_fields,
+    lookup_heading,
+    refuse_split_heading,
+    similar_heading_fields,
+    similar_heading_note,
+)
 from logseq_cli.ids import (
     BlockIdError,
     check_block_ids,
@@ -819,7 +827,7 @@ Note:
 @click.option("--source-id", required=True, help="UUID of the block to reference")
 @click.option("--journal-date", default=None, help="Target journal date (YYYY-MM-DD), defaults to today")
 @click.option("--page", "--name", default=None, help="Target page name (alternative to --journal-date)")
-@click.option("--under-heading", default=None, help="Insert under this heading. Defaults to LOGSEQ_JOURNAL_HEADING env var, or top-level.")
+@click.option("--under-heading", default=None, help="Insert under this heading. Defaults to LOGSEQ_JOURNAL_HEADING env var, or top-level. " + UNDER_HEADING_HELP)
 @click.option("--dry-run", "dry_run", is_flag=True, help="Show source, target page and heading, without writing")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON")
 @click.pass_context
@@ -886,8 +894,9 @@ def add_block_ref(ctx, source_id, journal_date, page, under_heading, dry_run, as
         source_content = source_block.get("content", "")
         # Look the heading up WITHOUT creating it — find_or_create_heading would
         # append it to the page and make the preview a write.
-        heading_exists = (find_heading(api, page, under_heading) is not None
-                          if under_heading and not would_create_page else False)
+        heading_uuid, similar = (lookup_heading(api, page, under_heading)
+                                 if under_heading and not would_create_page else (None, ()))
+        heading_exists = heading_uuid is not None
         # The empty block [graph] keep_empty_blocks_last would put the ref before;
         # none when the heading is missing, which would go there itself.
         would_anchor = (first_empty_under(api, [{"content": ref_content, "children": []}],
@@ -906,6 +915,7 @@ def add_block_ref(ctx, source_id, journal_date, page, under_heading, dry_run, as
                     "source_content": source_content,
                     "would_create_page": would_create_page,
                     "would_create_heading": bool(under_heading) and not heading_exists,
+                    **similar_heading_fields(similar),
                     **would_go_before_fields(would_anchor),
                     "dry_run": True}, True)
         else:
@@ -918,6 +928,8 @@ def add_block_ref(ctx, source_id, journal_date, page, under_heading, dry_run, as
             if under_heading:
                 click.echo(f"  heading: {under_heading}"
                            f"{'' if heading_exists else ' (would be created)'}")
+                if similar:
+                    click.echo(f"    {similar_heading_note(similar)}")
             if would_anchor:
                 click.echo(f"  would go before the empty block {would_anchor[:8]}...")
         return
@@ -926,8 +938,10 @@ def add_block_ref(ctx, source_id, journal_date, page, under_heading, dry_run, as
     # linked on the project page and silently is not, which is exactly what
     # block-refs are relied on for. The API proves each insert and raises.
     ref_node = [{"content": ref_content, "children": []}]
+    heading = None
     if under_heading:
-        heading_uuid = find_or_create_heading(api, page, under_heading, keep_last=keep_on)
+        heading = find_or_create_heading(api, page, under_heading, keep_last=keep_on)
+        heading_uuid = heading.uuid
         uuids, ahead_of = before_empty_or_append(
             api, ref_node, lambda: [api.insert_block(heading_uuid, ref_content,
                                                      {"sibling": False})["uuid"]],
@@ -942,7 +956,7 @@ def add_block_ref(ctx, source_id, journal_date, page, under_heading, dry_run, as
 
     if as_json:
         output({"source_id": source_id, "ref": ref_content, **(names or {"page": page}), "position": position, "uuid": new_uuid,
-                **before_empty_fields(ahead_of)}, True)
+                **before_empty_fields(ahead_of), **heading_fields(heading)}, True)
     else:
         click.echo(f"Added block-ref {position}{BEFORE_EMPTY_SUFFIX if ahead_of else ''}")
         click.echo(f"  {ref_content}")

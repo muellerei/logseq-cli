@@ -17,7 +17,7 @@ from logseq_cli.safety import (
     safety_to_keep,
 )
 from logseq_cli.group import cli, resolve_version
-from logseq_cli.headings import normalize_heading
+from logseq_cli.headings import HEADING_LINE, normalize_heading
 from logseq_cli.outlinetext import preorder_blocks
 from logseq_cli.notes import print_note
 from logseq_cli.output import fail, handle_connection_error, output
@@ -207,7 +207,7 @@ def _as_list(value):
 
 def _slug(heading: str) -> str:
     """A short name for a heading, usable as a TOML key."""
-    text = re.sub(r"^#+\s*", "", heading)
+    text = HEADING_LINE.sub("", heading.strip())
     text = re.sub(r"\[\[([^\]]*)\]\]", r"\1", text)
     text = re.sub(r"[^0-9A-Za-z]+", "_", text).strip("_").lower()
     return text or "section"

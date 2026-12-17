@@ -163,10 +163,15 @@ properties on the lines below (`id::`, `collapsed::`) are stripped before
 comparing, and runs of whitespace collapse. It does **not** ignore case:
 `## Log` and `## log` are two different headings, in Logseq as much as here.
 
+The heading is found at any depth, so it may sit under a day's block. A page
+that has it twice is refused, naming both, rather than written into either.
+
 That matters because of what happens on a miss. `--under-heading` creates the
 heading when it cannot find it, so a wrong capitalisation does not produce an
-error — it silently adds a second heading next to the one you meant, and writes
-underneath that. Nothing warns you.
+error — it adds a second heading next to the one you meant, and writes
+underneath that. Only a note on stderr says so (`Created heading '## log' on
+...`, and `heading_created: true` under `--json`); a heading with the same text
+at another level (`### Log` for `## Log`) is named in that note.
 
 So copy the value out of your graph rather than typing it from memory; see
 [Finding your own values](#finding-your-own-values) for the command that prints
@@ -414,15 +419,15 @@ included — add `--include-query` to `smart-query`.
 ### I configure a heading my journal does not have yet
 
 That is fine. `--under-heading` creates the heading when the journal page does
-not have it — the option's own help says "Creates heading if missing". The
+not have it, and says so in a note on stderr. The
 same applies to a `default_heading` that only exists in your config so far: the
 first write creates it, subsequent writes append under it.
 
 The flip side is that a *misspelled* heading is indistinguishable from a new
 one. Write `## log` in your config while the journal contains `## Log`, and the
 existing section is not found: a second, lowercase heading is created beside it
-and your entries go there. No error, no warning — to Logseq those are simply
-two different headings.
+and your entries go there. No error, only the note that a heading was created:
+to Logseq those are simply two different headings.
 
 So take the spelling from the graph, not from memory. The heading command under
 [Finding your own values](#finding-your-own-values) prints your headings exactly
@@ -486,7 +491,7 @@ Each line is a count and a heading. The ones at the top are the sections you
 really write under — good candidates for `default_heading` and for
 `[journal.headings]`. Copy the heading text exactly as it appears, `##`
 included, and with the same capitalisation: matching is case-sensitive, and a
-heading that does not match is created rather than reported (see
+heading that does not match is created, with only a note on stderr (see
 [`[journal.headings]`](#journalheadings)). A trailing `{{renderer ...}}` may be
 left off — that part is ignored when matching.
 

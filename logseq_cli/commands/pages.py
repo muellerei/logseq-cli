@@ -11,11 +11,15 @@ from logseq_cli.blockprops import (
     check_property_pairs,
     parse_property_pairs,
 )
-from logseq_cli.blocktext import refuse_split_block, refuse_split_heading, refuse_split_tree, with_hashes_in
+from logseq_cli.blocktext import refuse_split_block, refuse_split_tree, with_hashes_in
 from logseq_cli.cliinput import content_or_file
 from logseq_cli.config import keep_empty_blocks_last, load_config
 from logseq_cli.group import cli
 from logseq_cli.headings import (
+    READ_HEADING_HELP,
+    UNDER_HEADING_HELP,
+    heading_fields,
+    refuse_split_heading,
     strip_title_heading,
 )
 from logseq_cli.ids import (
@@ -57,6 +61,7 @@ from logseq_cli.render import (
     extract_backlink_names,
     extract_page_links,
     extract_section,
+    several_sections_note,
     first_uuids,
     hanging,
     is_properties_block,
@@ -144,7 +149,8 @@ Examples:
 Notes:
   --resolve-refs puts what Logseq shows of each ((uuid)) block-ref, and its page, in its place.
   --with-ids prefixes each line with the block UUID (replaces --json | jq).
-  --heading returns only the matching heading-block + its children.
+  --heading returns only the matching heading-block + its children; with
+  several matches, all sections, with a warning.
   --outline lists the headings with their UUIDs, the page's table of contents;
   with --heading, the outline of that section.
   --max-chars cuts the blocks so the output fits, in the format printed. The
@@ -162,7 +168,7 @@ Notes:
 @click.option("--no-backlinks", is_flag=True, help="Skip backlink computation")
 @click.option("--resolve-refs", is_flag=True, help="Replace ((uuid)) block references with what Logseq shows, on one line: the target's first line (its body if it has none) and its page")
 @click.option("--with-ids", "with_ids", is_flag=True, help="Prefix each block line with its UUID (format: <uuid>\\t<indent>\\t<content>)")
-@click.option("--heading", default=None, help="Return only the section under this heading (e.g. '## Focus Topics W17'). Searches recursively; fails when the page has no such heading.")
+@click.option("--heading", default=None, help="Return only the section under this heading (e.g. '## Focus Topics W17'); fails when the page has no such heading. " + READ_HEADING_HELP)
 @click.option("--outline", is_flag=True, help="Only the headings, one line each with its UUID, indented by how they nest: a heading inside another's section one tab deeper. A heading is what Logseq reads as one. No backlinks; not with --format markdown")
 @click.option("--max-chars", "max_chars", type=int, default=None, help="Cut the blocks so the output fits in N characters, 1 or greater. The cut falls between blocks; what is withheld is reported on stderr and, with --json, as 'withheld'/'cut' fields. Page headers and backlinks are not cut")
 @click.option("--from-block", "from_block", default=None, help="Start at this block, as named by a --max-chars note: pages and blocks before it are skipped, its ancestors kept as context")
@@ -238,6 +244,8 @@ def get_page(ctx, page, no_backlinks, resolve_refs, with_ids, heading, outline, 
                 unread_backlinks[name] = error
         if heading and name not in missing:
             blocks = extract_section(blocks, heading) if blocks else []
+            if len(blocks) > 1:
+                print_note(several_sections_note(heading, name, len(blocks)))
             if not blocks:
                 # Asked for one section and got none: that is not an empty
                 # page. A warning and "(empty page)" with exit 0 read as done
@@ -631,7 +639,8 @@ Examples:
     --under-heading "## Roadmap" --content "Phase 2 - Kickoff"
 Note:
   Counterpart of add-journal-block --under-heading for non-journal pages.
-  Heading is created if missing.
+  The heading is found at any depth, created if missing (with a note), and
+  refused when several headings match.
   id:: lines are dropped unless --keep-ids is given, and the command says so;
   text that is nothing but id:: lines is refused.
   An id:: line inside a code block (``` or ~~~) is code and is written as is.
@@ -652,7 +661,7 @@ Note:
 @click.option("--content", default=None, help="Content to add; this or --content-file is required")
 @click.option("--content-file", "content_file", default=None, help="Read --content from this file instead ('-' reads stdin), so apostrophes, quotes and umlauts need no shell quoting. Mutually exclusive with --content")
 @click.option("--create/--no-create", default=True, help="Create page if it doesn't exist")
-@click.option("--under-heading", default=None, help="Insert content under this heading; create heading if missing")
+@click.option("--under-heading", default=None, help="Insert content under this heading. " + UNDER_HEADING_HELP)
 @click.option("--property", "properties", multiple=True, help="Set KEY=VALUE property on the created (root) block; repeatable. KEY follows set-property's rule: lower-cased, '_' read as '-', refused if Logseq would drop it")
 @click.option("--dry-run", "dry_run", is_flag=True, help="Show target page, heading and block count, without writing")
 @click.option("--keep-ids", "keep_ids", is_flag=True, help="Keep the id:: values in the content instead of letting Logseq mint new ones, for moving or restoring an outline; an id only a ((ref)) still holds is restored, so the ref resolves again. Refused before any write: an id a block or page still has, a repeated or malformed one, two in one block")
@@ -746,6 +755,7 @@ def add_note_content(ctx, page, content, content_file, create, under_heading, pr
             "properties": applied,
             "position": where,
             **before_empty_fields(ahead_of),
+            **heading_fields(written.heading),
         }, True)
     else:
         if existing is None:

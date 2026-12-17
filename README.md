@@ -103,6 +103,7 @@ files would not.
 | change the block you are typing in | refuses |
 | delete a block or page that `((block refs))` elsewhere point into | refuses, unless told to go ahead |
 | rename a page onto a name that already exists | refuses; Logseq would merge the two |
+| write under a heading the page has twice | refuses and names both; a heading is found at any depth, and one that is missing is created with a note |
 | report a write that did not land as done | never; every write is proven, and a call that writes more than once checks at its end that what it wrote is still there, so blocks Logseq dropped when it read the page again are named, not counted as written |
 | take an option given twice and keep only the last one | refuses; several blocks go in one call with `--tree`, several journal lines with `--content` repeated in `add-journal-block` |
 | show a change before making it | does it: `--dry-run` on every command that writes (not under `read_only`, below) |

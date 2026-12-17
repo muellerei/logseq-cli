@@ -136,6 +136,15 @@ on one `  uuid: ...` line, so a follow-up `find-block` to recover it is not
 needed. `insert-block` prints one such line per block, root first, unless
 `--quiet`.
 
+The heading given to `--under-heading` (or the default one) is found at any
+depth; plain text such as `Notes` only at the top level. A page that has it
+twice is refused with `ambiguous` (see the table below): make the page unique
+first, never retry with `--top-level`. A missing heading is created, with a
+note on stderr, and under `--json` a write under a heading carries
+`heading_created` (`true` or `false`), plus `similar_heading` (`uuid`,
+`content`) when a heading with the same text exists at another level, which
+usually means the level given was wrong.
+
 ### 3. Search and Query
 
 ```bash
@@ -503,8 +512,9 @@ read back, the message says so instead, and the three fields are absent.
 | `ref_cycle` | `set-todo-status --follow-refs`: the chain of refs comes back to a block it passed | `id` (the block met again), `followed` |
 | `not_a_task` | `set-todo-status` on a block Logseq reads no marker in, or whose marker is not at the start of the text (after an optional `#` prefix and a space), or that only points to another block and `--follow-refs` is missing | `id`; `points_to` for the pointer case |
 | `no_task_matches` | `set-todo-status --content`: blocks match, none is a task; not given with `--follow-refs` | `content`, `page`, `match_count` |
+| `heading_in_content` | `--under-heading` with content that holds that heading itself, at any depth: written, it would be a second one on the page. Refused before any write; remove the heading from the content | `heading` |
 | `block_refs` | `add-journal-block --upsert-heading`: `((block-refs))` point into the children the upsert would replace, from elsewhere in the graph or from the content itself. Refused before any write and under `--dry-run` too; remove those children first with `remove-block --ignore-refs`, or leave the children out of the content | `refs` (page, block uuid, target per ref) |
-| `ambiguous` | `set-todo-status --content`: several blocks match; `add-journal-block --upsert-heading`: several blocks under `--under-heading` match, refused before any write and under `--dry-run` too | `matches` (the uuids of all candidates); `content` and `page` for `set-todo-status` |
+| `ambiguous` | `set-todo-status --content`: several blocks match; `add-journal-block --upsert-heading`: several blocks under `--under-heading` match; `--under-heading` on `add-journal-block`, `add-journal-content`, `add-note-content` and `add-block-ref`: several headings match at any depth, the message starts with "Several headings match" and names how to make the page unique. Refused before any write and under `--dry-run` too. Do not get around it with `--top-level`: that writes somewhere else | `matches` (the uuids of all candidates); `content` and `page` for `set-todo-status` |
 | `missing_selector` | `set-todo-status` without `--id` and without `--content` plus `--page`; refused before any request | none |
 
 `set-property` and `remove-property --name` check the page themselves and

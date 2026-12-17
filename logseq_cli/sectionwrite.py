@@ -23,7 +23,11 @@ from dataclasses import dataclass
 
 from logseq_cli.blockprops import kept_properties, stored_properties
 from logseq_cli.blocktext import BLOCK_REF_RE, PROPERTY_LINE_RE, block_hash, stored_property_key, tree_hash
-from logseq_cli.headings import find_heading, find_or_create_heading, find_upsert_target
+from logseq_cli.headings import (
+    HeadingResult, find_or_create_heading, find_upsert_target, lookup_heading,
+    refuse_heading_in_content,
+    similar_heading_fields, similar_heading_note,
+)
 from logseq_cli.notes import print_note
 from logseq_cli.lookup import incoming_block_refs, refs_refusal
 from logseq_cli.outlinetext import count_blocks, subtree_uuids
@@ -83,6 +87,7 @@ class SectionPlan:
     anchor: str | None      # the empty block the write would go before
     keep_last: bool
     upsert: UpsertPlan | None = None
+    similar: tuple = ()     # headings with the text at another level, when it would be created
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,7 @@ class SectionWritten:
     hash: str | None = None      # the replaced block's hash, as its proof read it
     tree_hash: str | None = None  # the replaced block's, read after the write
     children_removed: int = 0
+    heading: HeadingResult | None = None   # found or created; None at the top of the page
 
 
 def _roots(values) -> list:
@@ -115,13 +121,13 @@ def _choose_upsert_target(api, page, heading, upsert):
     the cache: the answer decides which block is overwritten. Several matches
     are refused rather than the first taken, since the caller could not tell
     which one was replaced."""
-    heading_uuid, matches = find_upsert_target(api, page, heading, upsert.heading)
+    heading_uuid, matches, similar = find_upsert_target(api, page, heading, upsert.heading)
     if len(matches) > 1:
         raise AmbiguousTarget(
             f"{len(matches)} blocks under '{heading}' match '{upsert.heading}'; refusing to "
             "guess which one to replace. Remove or rename all but one, or update the one "
             "meant with update-block --id.", matches=matches)
-    return heading_uuid, (matches[0] if matches else None)
+    return heading_uuid, (matches[0] if matches else None), similar
 
 
 # The text names where the tree hash comes from: an upsert's own --dry-run
@@ -254,18 +260,22 @@ def plan_section_write(api, page: str, heading: str | None, values, *, page_exis
     with keep_empty_blocks_last on)."""
     values = tuple(values)
     roots = _roots(values)
+    if heading:
+        refuse_heading_in_content(roots, heading)
     path = _path(values, upsert)
     up = None
     anchor = None
+    similar = ()
     if path == "upsert":
-        heading_uuid, target = _choose_upsert_target(api, page, heading, upsert)
+        heading_uuid, target, similar = _choose_upsert_target(api, page, heading, upsert)
         up = _plan_upsert(api, target, roots, upsert, heading)
         # A block to update is written in place; only one that is not there
         # yet goes at the end of the heading, before the empty blocks there.
         if preview and keep_last and heading_uuid and not target:
             anchor = first_empty_at_end(api, roots, parent_uuid=heading_uuid)
     else:
-        heading_uuid = find_heading(api, page, heading) if heading and page_exists else None
+        heading_uuid, similar = (lookup_heading(api, page, heading) if heading and page_exists
+                                 else (None, ()))
         if preview and keep_last and page_exists:
             # With the heading missing there is no empty block to name: the
             # heading would go before the empty blocks at the end of the
@@ -279,7 +289,7 @@ def plan_section_write(api, page: str, heading: str | None, values, *, page_exis
         would_create_page=not page_exists,
         would_create_heading=bool(heading) and not heading_uuid,
         heading_uuid=heading_uuid, blocks=count_blocks(roots), anchor=anchor, keep_last=keep_last,
-        upsert=up)
+        upsert=up, similar=similar)
 
 
 def plan_fields(plan: SectionPlan) -> dict:
@@ -287,6 +297,8 @@ def plan_fields(plan: SectionPlan) -> dict:
     fields = {"would_create_page": plan.would_create_page,
               "would_create_heading": plan.would_create_heading,
               **would_go_before_fields(plan.anchor)}
+    if plan.would_create_heading:
+        fields.update(similar_heading_fields(plan.similar))
     up = plan.upsert
     if up is not None:
         fields["action"] = up.action
@@ -303,6 +315,8 @@ def plan_lines(plan: SectionPlan) -> list:
         lines.append(f"  page: {plan.page} (would be created)")
     if plan.would_create_heading:
         lines.append(f"  heading: {plan.heading} (would be created)")
+        if plan.similar:
+            lines.append(f"    {similar_heading_note(plan.similar)}")
     up = plan.upsert
     if up is not None:
         lines.append({"replace": f"  would replace the block {up.target}",
@@ -323,8 +337,9 @@ def apply_section_plan(api, plan: SectionPlan, *, create_page, keep_ids: bool = 
         create_page()
     if plan.path == "upsert":
         return _apply_upsert(api, plan)
-    heading_uuid = (find_or_create_heading(api, plan.page, plan.heading, keep_last=plan.keep_last)
-                    if plan.heading else None)
+    heading = (find_or_create_heading(api, plan.page, plan.heading, keep_last=plan.keep_last)
+               if plan.heading else None)
+    heading_uuid = heading.uuid if heading else None
     end = {"parent_uuid": heading_uuid} if heading_uuid else {"page_name": plan.page}
     roots = list(plan.roots)
     if plan.path == "batch":
@@ -343,14 +358,14 @@ def apply_section_plan(api, plan: SectionPlan, *, create_page, keep_ids: bool = 
                     r = (insert_block_at(api, heading_uuid, payload, sibling=False, keep_ids=keep_ids)
                          if heading_uuid else append_in_page(api, plan.page, payload, keep_ids))
                     uuids.append(r["uuid"])
-        return SectionWritten(uuids, anchor, heading_uuid)
+        return SectionWritten(uuids, anchor, heading_uuid, heading=heading)
     if plan.path == "tree":
         legacy = ((lambda: insert_block_tree_with_uuids(api, roots, heading_uuid, keep_ids=keep_ids))
                   if heading_uuid else
                   (lambda: insert_tree_at_page_end(api, plan.page, roots, keep_ids=keep_ids)))
         uuids, anchor = before_empty_or_append(api, roots, legacy, keep_last=plan.keep_last,
                                                keep_ids=keep_ids, **end)
-        return SectionWritten(uuids, anchor, heading_uuid)
+        return SectionWritten(uuids, anchor, heading_uuid, heading=heading)
     # The flat path. The write is proven like every other: the API raises when
     # Logseq's answer names no block. Unchecked, a single flat entry (the
     # common case for a timestamped log line) was once reported as added with
@@ -364,16 +379,17 @@ def apply_section_plan(api, plan: SectionPlan, *, create_page, keep_ids: bool = 
         result = insert_block_at(api, heading_uuid, content, sibling=False, keep_ids=keep_ids)
     else:
         result = append_in_page(api, plan.page, content, keep_ids)
-    return SectionWritten([result["uuid"]], anchor, heading_uuid, result=result)
+    return SectionWritten([result["uuid"]], anchor, heading_uuid, result=result, heading=heading)
 
 
 def _apply_upsert(api, plan: SectionPlan) -> SectionWritten:
     up = plan.upsert
+    found = HeadingResult(plan.heading_uuid, False) if plan.heading_uuid else None
     if up.action == "unchanged":
         return SectionWritten([], None, plan.heading_uuid, status="unchanged",
-                              hash=up.hash, tree_hash=up.tree_hash)
-    heading_uuid = plan.heading_uuid or find_or_create_heading(
-        api, plan.page, plan.heading, keep_last=plan.keep_last)
+                              hash=up.hash, tree_hash=up.tree_hash, heading=found)
+    heading = found or find_or_create_heading(api, plan.page, plan.heading, keep_last=plan.keep_last)
+    heading_uuid = heading.uuid
     roots = list(plan.roots)
     target = up.target
     if target:
@@ -413,11 +429,11 @@ def _apply_upsert(api, plan: SectionPlan) -> SectionWritten:
         return SectionWritten(uuids, None, heading_uuid, status="updated",
                               hash=written if isinstance(written, str) else None,
                               tree_hash=tree_hash(after) if after else None,
-                              children_removed=len(up.old_children))
+                              children_removed=len(up.old_children), heading=heading)
     # A new block as the last child of the heading: the write
     # [graph] keep_empty_blocks_last is about. A found block is replaced where
     # it stands, which is no end position.
     created, anchor = before_empty_or_append(
         api, roots, lambda: insert_block_tree_with_uuids(api, roots, heading_uuid),
         keep_last=plan.keep_last, parent_uuid=heading_uuid)
-    return SectionWritten(created, anchor, heading_uuid, status="created")
+    return SectionWritten(created, anchor, heading_uuid, status="created", heading=heading)
