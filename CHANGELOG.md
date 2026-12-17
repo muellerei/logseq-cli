@@ -90,6 +90,10 @@ file carries most of the reasoning behind the tool.
   under such a duplicate. One walk over the tree now serves every writer
   and the readers, at any depth, with no extra request; the readers had their
   own recursive search, so reading and writing disagreed on the same page.
+- A heading with no text, only spaces or only a macro (`--under-heading "   "`,
+  or the same in `LOGSEQ_JOURNAL_HEADING`), is refused with `empty_heading`
+  before any write. Before, it matched the first empty block on the page, and
+  with the search above it would have created a new empty block on every run.
 
 - A tree written in one call (`insert-block --tree`/`--tree-file`, the tree
   forms of `add-journal-content`, `add-note-content` and `add-journal-block`,

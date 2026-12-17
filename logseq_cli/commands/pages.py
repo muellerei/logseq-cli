@@ -11,11 +11,15 @@ from logseq_cli.blockprops import (
     check_property_pairs,
     parse_property_pairs,
 )
-from logseq_cli.blocktext import refuse_split_block, refuse_split_heading, refuse_split_tree, with_hashes_in
+from logseq_cli.blocktext import refuse_split_block, refuse_split_tree, with_hashes_in
 from logseq_cli.cliinput import content_or_file
 from logseq_cli.config import keep_empty_blocks_last, load_config
 from logseq_cli.group import cli
 from logseq_cli.headings import (
+    READ_HEADING_HELP,
+    UNDER_HEADING_HELP,
+    heading_fields,
+    refuse_split_heading,
     strip_title_heading,
 )
 from logseq_cli.ids import (
@@ -41,7 +45,6 @@ from logseq_cli.output import (
     uuid_fields,
 )
 from logseq_cli.safety import WriteCommand
-from logseq_cli.headings import READ_HEADING_HELP, UNDER_HEADING_HELP, heading_fields
 from logseq_cli.sectionwrite import apply_section_plan, plan_fields, plan_lines, plan_section_write
 from logseq_cli.pagenames import (
     AmbiguousAliasError,

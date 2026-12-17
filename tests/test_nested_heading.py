@@ -407,3 +407,18 @@ def test_the_upsert_preview_names_the_same_text_at_another_level(monkeypatch):
     assert payload["would_create_heading"] is True
     assert payload["similar_heading"]["uuid"] == nested
     assert double.writes() == []
+
+
+# --- a heading that is empty once normalized is refused before any write -----
+
+@pytest.mark.parametrize("heading", ["   ", "{{renderer :x}}"], ids=["blank", "macro-only"])
+@pytest.mark.parametrize("name", WRITERS)
+def test_a_heading_with_no_text_is_refused(monkeypatch, name, heading):
+    # find_headings matches nothing for an empty target, so without this
+    # refusal every run created one more empty "heading" block.
+    page, pages = _pages_for(name, NESTED)
+    double = _double(monkeypatch, pages)
+    result = _run([*_args(name, heading), "--json"])
+    assert result.exit_code != 0, result.output
+    assert json.loads(result.stderr)["kind"] == "empty_heading"
+    assert double.writes() == []

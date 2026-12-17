@@ -384,12 +384,11 @@ def apply_section_plan(api, plan: SectionPlan, *, create_page, keep_ids: bool = 
 
 def _apply_upsert(api, plan: SectionPlan) -> SectionWritten:
     up = plan.upsert
+    found = HeadingResult(plan.heading_uuid, False) if plan.heading_uuid else None
     if up.action == "unchanged":
         return SectionWritten([], None, plan.heading_uuid, status="unchanged",
-                              hash=up.hash, tree_hash=up.tree_hash,
-                              heading=HeadingResult(plan.heading_uuid, False))
-    heading = (HeadingResult(plan.heading_uuid, False) if plan.heading_uuid else
-               find_or_create_heading(api, plan.page, plan.heading, keep_last=plan.keep_last))
+                              hash=up.hash, tree_hash=up.tree_hash, heading=found)
+    heading = found or find_or_create_heading(api, plan.page, plan.heading, keep_last=plan.keep_last)
     heading_uuid = heading.uuid
     roots = list(plan.roots)
     target = up.target

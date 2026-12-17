@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import click
 
 from logseq_cli.blockprops import REF_TARGET_ID_NOTE
-from logseq_cli.blocktext import refuse_split_heading, refuse_split_tree, with_hashes_in, without_block_ids
+from logseq_cli.blocktext import refuse_split_tree, with_hashes_in, without_block_ids
 from logseq_cli.cliinput import content_or_file, read_content_file, require_content
 from logseq_cli.config import keep_empty_blocks_last, load_config, resolve_heading
 from logseq_cli.dates import (
@@ -18,6 +18,10 @@ from logseq_cli.dates import (
 )
 from logseq_cli.group import cli
 from logseq_cli.headings import (
+    READ_HEADING_HELP,
+    UNDER_HEADING_HELP,
+    heading_fields,
+    refuse_split_heading,
     strip_title_heading,
 )
 from logseq_cli.ids import (
@@ -52,7 +56,6 @@ from logseq_cli.output import (
 )
 from logseq_cli.preconditions import HASH_SOURCES, Expect
 from logseq_cli.safety import WriteCommand
-from logseq_cli.headings import READ_HEADING_HELP, UNDER_HEADING_HELP, heading_fields
 from logseq_cli.sectionwrite import Upsert, apply_section_plan, plan_fields, plan_lines, plan_section_write
 from logseq_cli.pagenames import journal_page_name
 from logseq_cli.render import (

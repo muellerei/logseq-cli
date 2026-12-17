@@ -14,6 +14,7 @@ import textwrap
 from dataclasses import dataclass
 from typing import NoReturn
 
+from logseq_cli.blocktext import SplitBlockError, refuse_id_lines, refuse_split_block
 from logseq_cli.notes import print_note
 from logseq_cli.strictinsert import before_first_empty, first_empty_at_end
 from logseq_cli.writerefused import AmbiguousTarget, HeadingInContent
@@ -97,6 +98,29 @@ def normalize_heading(text: str) -> str:
     return ' '.join(stripped.split())
 
 
+
+def refuse_split_heading(heading: str, *, command: str) -> None:
+    """:func:`refuse_split_block` for the heading ``command`` writes a block
+    under (--under-heading, or its default from the config or
+    LOGSEQ_JOURNAL_HEADING). It is a block of its own, and may be written
+    first, so it is checked before the command writes anything."""
+    if heading:
+        if not normalize_heading(heading):
+            # find_headings matches nothing for an empty target, so every run
+            # would create one more empty "heading" block.
+            raise SplitBlockError(
+                f"The heading {heading!r} has no text once spaces and macros are "
+                "removed, so no block can match it and every run would create a "
+                "new one. Nothing was written.\n"
+                "  - name one heading          -> a single line, such as \"## Log\"",
+                line=1, kind="empty_heading")
+        refuse_split_block(heading, command=command, where="The heading",
+                           ways="  - name one heading          -> a single line, "
+                                "such as \"## Log\"")
+        # Checked here too, not only in LogseqAPI: by the time the heading is
+        # written, the page it goes on may have been created (#56).
+        refuse_id_lines(heading, where="The heading")
+
 @dataclass(frozen=True)
 class HeadingMatch:
     """A block whose first line is the heading looked for."""
@@ -174,15 +198,11 @@ def refuse_heading_in_content(roots, heading: str | None) -> None:
     target = normalize_heading(heading or "")
     if not HEADING_LINE.match(target):
         return
-    stack = list(roots)
-    while stack:
-        node = stack.pop()
-        if normalize_heading(node.get("content") or "") == target:
-            raise HeadingInContent(
-                f"The content holds the heading {heading!r} it is written under; written, "
-                "it would be a second one on the page. Remove it from the content.",
-                heading=heading)
-        stack.extend(node.get("children") or [])
+    if find_headings(roots, heading):
+        raise HeadingInContent(
+            f"The content holds the heading {heading!r} it is written under; written, "
+            "it would be a second one on the page. Remove it from the content.",
+            heading=heading)
 
 
 def _read_matches(api, page_name, heading, cached):

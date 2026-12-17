@@ -13,7 +13,6 @@ from logseq_cli.blocktext import (
     property_line_mask,
     refuse_id_lines,
     refuse_split_block,
-    refuse_split_heading,
     refuse_split_tree,
     tree_hash,
     unwrap_block_id,
@@ -29,8 +28,14 @@ from logseq_cli.config import keep_empty_blocks_last, load_config, resolve_headi
 from logseq_cli.dates import parse_date_keyword
 from logseq_cli.group import cli
 from logseq_cli.headings import (
-    UNDER_HEADING_HELP, first_empty_under, find_or_create_heading, heading_fields, lookup_heading,
-    similar_heading_fields, similar_heading_note,
+    UNDER_HEADING_HELP,
+    first_empty_under,
+    find_or_create_heading,
+    heading_fields,
+    lookup_heading,
+    refuse_split_heading,
+    similar_heading_fields,
+    similar_heading_note,
 )
 from logseq_cli.ids import (
     BlockIdError,
