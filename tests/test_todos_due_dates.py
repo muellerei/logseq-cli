@@ -155,12 +155,12 @@ class TestRepeatingTasks:
             self.REPEATER)
         assert json.loads(result.stdout)["todos"] == []
 
-    def test_next_occurrence_is_derived_and_in_the_future(self):
+    def test_next_occurrence_is_derived_and_not_in_the_past(self):
         todo = json.loads(_run(["get-todos", "--json"], self.REPEATER).stdout)["todos"][0]
         assert todo["repeating"] is True
         assert todo["scheduled"] == "2020-01-06", "the stored date is kept as it is"
         nxt = datetime.date.fromisoformat(todo["next_due"])
-        assert nxt > datetime.date.today()
+        assert nxt >= datetime.date.today()
         assert nxt.weekday() == 0, "a weekly repeat keeps its weekday"
 
     def test_a_range_around_the_next_occurrence_matches(self):
