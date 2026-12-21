@@ -49,7 +49,7 @@ for example the token from Logseq's API settings, passed as `LOGSEQ_TOKEN`.
   the refs to the user first. `move-block --id A --id B --under P` (or `--before`, `--after`) keeps A, B in that order; one by one under P they would reverse. Several blocks go into one call with `insert-block --tree` (one line each) or `add-journal-block --content` repeated; any other option that takes a value goes once, and a second one is refused.
 - **Read large pages in parts**: `get-page --outline` lists the headings with
   their UUIDs, `get-page --heading "## X"` returns that section (every one, with a warning, when the page has it twice), and
-  `get-page --max-chars N` cuts the output to size and names how to go on.
+  `get-page --max-chars N` cuts the output to size and names how to go on (a read over 20000 characters without it says so on stderr).
   `find-block --limit N` caps what is printed.
 - **When asked to only read, pass `--read-only`** before the command name: it
   refuses every write, `--dry-run` too, and nothing after it loosens it.

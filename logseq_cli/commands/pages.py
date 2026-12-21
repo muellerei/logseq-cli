@@ -138,6 +138,21 @@ def _extract_backlink_context(refs, limit: int) -> list:
         entries.append(item)
     return sorted(entries, key=lambda e: e["page"])
 
+def named_twice(pairs):
+    """The first page named twice, as ``(name, earlier name)``, else ``None``.
+
+    ``pairs`` holds ``(name shown, name compared)`` for each page asked for.
+    Logseq finds a page by its lower-cased name (JavaScript toLowerCase,
+    measured on 0.10.15: 'ß' stays apart from 'ss', so casefold() would merge
+    two pages). Never fails: the caller decides what a repeat means.
+    """
+    seen = {}
+    for shown, key in pairs:
+        if key.lower() in seen:
+            return shown, seen[key.lower()]
+        seen[key.lower()] = shown
+    return None
+
 @cli.command("get-page", epilog="""\b
 Examples:
   logseq-cli --token TOKEN get-page --name "Project Alpha"
@@ -160,6 +175,8 @@ Notes:
   names. The block's ancestors come along as context. A block that does not
   fit is named with the --max-chars it needs instead. Both flags refuse a
   page named twice, an alias and its page included.
+  Without --max-chars, an output over 20000 characters is reported on stderr
+  with the options that would narrow it; stdout is unchanged.
   An alias (from a page's alias::) reads the page it names; --json keeps the
   name given in "page" and adds "alias_of". An alias two pages claim is
   reported like a missing page, with the candidates.
@@ -194,28 +211,21 @@ def get_page(ctx, page, no_backlinks, resolve_refs, with_ids, heading, outline, 
     if max_chars is not None or from_block:
         # A cut read continues by block uuid, and a page read twice holds each
         # uuid twice: the continuation would jump back into the first copy.
-        # Logseq finds a page by its lower-cased name (JavaScript
-        # toLowerCase, measured on 0.10.15: 'ß' stays apart from 'ss', so
-        # casefold() would merge two pages).
-        seen = {}
-        for name in page:
-            if name.lower() in seen:
-                fail(f"page '{name}' is named twice ('{seen[name.lower()]}'); "
-                     f"--max-chars and --from-block need each page once.", as_json)
-            seen[name.lower()] = name
+        twice = named_twice((name, name) for name in page)
+        if twice:
+            fail(f"page '{twice[0]}' is named twice ('{twice[1]}'); "
+                 f"--max-chars and --from-block need each page once.", as_json)
 
     # Each name as the page Logseq would open (#63). One claimed by two pages
     # is reported like a missing one, so the other names still read.
     refs, ambiguous = follow_pages(api, page, as_json)
     if max_chars is not None or from_block:
         # Again after resolving: an alias and its page are one page read twice.
-        seen = {}
-        for ref in filter(None, refs):
-            if ref.page.lower() in seen:
-                fail(f"page '{ref.requested}' is named twice ('{seen[ref.page.lower()]}' "
-                     f"means the same page); --max-chars and --from-block need "
-                     f"each page once.", as_json)
-            seen[ref.page.lower()] = ref.requested
+        twice = named_twice((ref.requested, ref.page) for ref in refs if ref)
+        if twice:
+            fail(f"page '{twice[0]}' is named twice ('{twice[1]}' "
+                 f"means the same page); --max-chars and --from-block need "
+                 f"each page once.", as_json)
 
     def _fetch_one(name, ref):
         if ref is None:
@@ -319,8 +329,19 @@ def get_page(ctx, page, no_backlinks, resolve_refs, with_ids, heading, outline, 
                 out.append("\n")
         return "".join(out)
 
+    # The options the size note may name: those that still work in this call.
+    twice = (named_twice((name, name) for name in page)
+             or named_twice((ref.requested, ref.page) for ref in refs if ref))
+    hints = tuple(h for h, ok in (
+        ("--max-chars", not twice),
+        # --heading and --outline act before --from-block and could drop its block.
+        ("--heading", heading is None and from_block is None),
+        ("--outline", from_block is None and not outline
+         and (output_format != "markdown" or as_json)),
+    ) if ok)
+
     try:
-        results, note = bound(results, _render, max_chars, from_block, "page")
+        results, note = bound(results, _render, max_chars, from_block, "page", hints)
     except LookupError as exc:
         fail(str(exc), as_json)
     if note:

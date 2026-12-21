@@ -172,6 +172,8 @@ Notes:
   between blocks. Days past the cut are not printed; stderr names them and the block
   to continue from with --from-block, or, for a block that does not fit, the
   --max-chars it needs.
+  Without --max-chars, an output over 20000 characters is reported on stderr
+  with the options that would narrow it; stdout is unchanged.
   Parallel pool (default 5 workers, 1-16 via LOGSEQ_CLI_RANGE_WORKERS).
   Always pass --resolve-refs if downstream parses ((uuid)) refs.
   Per-day errors embed as {error: "..."} per entry; the other days are still
@@ -345,8 +347,17 @@ def get_journal_range(ctx, from_date, to_date, resolve_refs, tail, limit, headin
         return "".join(out)
 
     first_uuid = first_uuids(entries)
+    # The options the size note may name: those that still work in this call.
+    hints = tuple(h for h, ok in (
+        ("--max-chars", True),
+        # --heading and --tail act before --from-block and could drop its block;
+        # --tail cuts nothing from a range of one day.
+        ("--heading", heading is None and from_block is None),
+        ("--tail", from_block is None and tail is None and limit is None
+         and total_days > 1),
+    ) if ok)
     try:
-        entries, note = bound(entries, _render, max_chars, from_block, "day")
+        entries, note = bound(entries, _render, max_chars, from_block, "day", hints)
     except LookupError as exc:
         fail(str(exc), as_json)
     if note:

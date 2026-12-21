@@ -70,6 +70,23 @@ def _run(args, tree, *, linked=None):
     return result, api
 
 
+def _invoke_with(blocks_of, args, *, get_page=None, follow=None):
+    """Run the CLI against a mock API whose tree comes from blocks_of(name)."""
+    api = MagicMock()
+    if get_page is None:
+        api.get_page.return_value = {"name": "p"}
+    else:
+        api.get_page.side_effect = get_page
+    api.get_page_blocks_tree.side_effect = blocks_of
+    api.get_page_linked_references.return_value = []
+    with patch("logseq_cli.group.LogseqAPI", return_value=api):
+        if follow is None:
+            return split_runner().invoke(cli, args)
+        with patch("logseq_cli.commands.pages.follow_pages") as follow_pages:
+            follow_pages.return_value = (follow, {})
+            return split_runner().invoke(cli, args)
+
+
 def _outline(extra=(), tree=None):
     return _run(["get-page", "--name", "p", "--outline", *extra],
                 tree if tree is not None else _page_tree())
@@ -676,3 +693,303 @@ class TestMarkdownPageProperties:
                 "get-journal-range", "--from", "2026-08-01", "--to", "2026-08-01",
                 "--format", "markdown"])
         assert "tags:: a" in result.stdout.splitlines()
+
+
+# --- the note for a read that is large and not capped ---------------------
+
+HUGE = "10000000"
+
+
+def _tree_of(size, fmt_args=()):
+    """A one-block tree whose uncapped output is exactly ``size`` characters.
+
+    The output is the block text plus a frame that depends on the format, so
+    the frame is measured with a one-character block first.
+    """
+    probe, _ = _run(["get-page", "--name", "p", "--no-backlinks", *fmt_args],
+                    [_block("only", "x")])
+    frame = len(probe.stdout) - 1
+    assert size > frame
+    return [_block("only", "x" * (size - frame))]
+
+
+def _plain(extra, tree):
+    return _run(["get-page", "--name", "p", "--no-backlinks", *extra], tree)
+
+
+def _notes(result):
+    return [ln for ln in result.stderr.splitlines() if "chars" in ln]
+
+
+class TestSizeNote:
+    def test_names_the_size_and_every_option_that_still_narrows(self):
+        result, _ = _plain([], _tree_of(31512))
+        assert result.exit_code == 0, result.output
+        assert _notes(result) == [
+            "Note: output is 31512 chars. --max-chars N cuts it between blocks "
+            "and names what is withheld; --heading or --outline narrows it."]
+
+    def test_stdout_is_what_a_large_cap_prints(self):
+        """The note changes stderr only, in every format."""
+        for args in FORMATS.values():
+            tree = (_tree_of(20500, args) if args != ["--outline"]
+                    else [_heading(f"h{i}", "## " + "y" * 90, 2) for i in range(300)])
+            plain, _ = _plain(args, tree)
+            capped, _ = _plain([*args, "--max-chars", HUGE], tree)
+            assert len(plain.stdout) > 20000, args
+            assert plain.stdout == capped.stdout, args
+            assert _notes(plain) and not _notes(capped), args
+
+    def test_the_threshold_is_larger_than(self):
+        at, _ = _plain([], _tree_of(20000))
+        over, _ = _plain([], _tree_of(20001))
+        assert len(at.stdout) == 20000
+        assert _notes(at) == []
+        assert "output is 20001 chars" in over.stderr
+
+    def test_a_cap_never_brings_this_note(self):
+        result, _ = _plain(["--max-chars", "30000"], _tree_of(31000))
+        assert "Note: output is 31000 chars" not in result.stderr
+        result, _ = _plain(["--max-chars", HUGE], _tree_of(31000))
+        assert result.stderr == ""
+
+    def test_the_cut_note_is_the_one_a_cap_brings(self):
+        result, _ = _plain(["--max-chars", "1500"], _big_tree())
+        assert "output cut at --max-chars 1500" in result.stderr
+        assert "narrows it" not in result.stderr
+
+    def test_a_batch_is_measured_as_a_whole_and_noted_once(self):
+        result = _invoke_with(lambda name: _tree_of(12000), [
+            "get-page", "--name", "a", "--name", "b", "--no-backlinks"])
+        assert result.exit_code == 0, result.output
+        assert len(_notes(result)) == 1
+
+    def test_from_block_without_a_cap_measures_what_is_printed(self):
+        tree = [_block("early", "e" * 100), _block("late", "l" * 20500)]
+        whole, _ = _plain([], tree)
+        later, _ = _plain(["--from-block", "late"], tree)
+        assert _notes(whole)
+        assert f"output is {len(later.stdout)} chars" in later.stderr
+        short, _ = _plain(["--from-block", "early"], [_block("early", "e" * 100)])
+        assert _notes(short) == []
+
+    def test_json_keeps_stdout_valid_and_notes_on_stderr(self):
+        result, _ = _plain(["--json"], _tree_of(25000, ["--json"]))
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["blocks"]
+        assert "output is" in result.stderr and "--outline narrows" in result.stderr
+
+    def test_json_error_carries_the_note_in_notes(self):
+        """A held note goes to the error's "notes", stderr stays one document."""
+        result = _invoke_with(
+            lambda name: _tree_of(25000, ["--json"]),
+            ["get-page", "--json", "--no-backlinks", "--name", "a", "--name", "gone"],
+            get_page=lambda n: {"name": n} if n == "a" else None)
+        assert result.exit_code != 0
+        error = json.loads(result.stderr)
+        assert any("output is" in n for n in error["notes"])
+
+    def test_outline_does_not_name_outline(self):
+        tree = [_heading(f"h{i}", "## " + "y" * 90, 2) for i in range(300)]
+        result, _ = _plain(["--outline"], tree)
+        assert len(result.stdout) > 20000
+        assert "--heading narrows it" in result.stderr
+        assert "--outline" not in result.stderr
+
+    def test_heading_is_not_named_when_set(self):
+        tree = [_heading("h", "## Sec", 2, [_block("b", "z" * 25000)])]
+        result, _ = _plain(["--heading", "## Sec"], tree)
+        assert "--outline narrows it" in result.stderr
+        assert "--heading" not in result.stderr
+
+    def test_from_block_names_only_max_chars(self):
+        """--heading and --outline act before --from-block and could drop its block."""
+        tree = [_block("early", "e" * 100), _block("late", "l" * 25000)]
+        result, _ = _plain(["--from-block", "late"], tree)
+        assert result.exit_code == 0, result.output
+        assert "output is" in result.stderr
+        assert "--max-chars N cuts it" in result.stderr
+        assert "narrows it" not in result.stderr
+
+    def test_markdown_does_not_name_outline_but_markdown_json_does(self):
+        md, _ = _plain(["--format", "markdown"], _tree_of(25000, ["--format", "markdown"]))
+        assert "--heading narrows it" in md.stderr
+        assert "--outline" not in md.stderr
+        js, _ = _plain(["--format", "markdown", "--json"],
+                       _tree_of(25000, ["--json"]))
+        assert "--heading or --outline narrows it" in js.stderr
+
+    @pytest.mark.parametrize("names", [["p", "p"], ["P", "p"]])
+    def test_a_page_named_twice_does_not_name_max_chars(self, names):
+        args = [x for n in names for x in ("--name", n)]
+        result = _invoke_with(lambda name: _tree_of(12000),
+                              ["get-page", "--no-backlinks", *args])
+        assert result.exit_code == 0, result.output
+        assert "output is" in result.stderr
+        assert "--max-chars" not in result.stderr
+
+    def test_an_alias_and_its_page_do_not_name_max_chars(self):
+        result = _invoke_with(
+            lambda name: _tree_of(12000),
+            ["get-page", "--no-backlinks", "--name", "alias", "--name", "real"],
+            get_page=lambda n: {"name": "real"},
+            follow=[
+                MagicMock(requested="alias", page="real", fields=lambda: {"page": "alias"}),
+                MagicMock(requested="real", page="real", fields=lambda: {"page": "real"}),
+            ])
+        assert result.exit_code == 0, result.output
+        assert "output is" in result.stderr
+        assert "--max-chars" not in result.stderr
+
+    def test_the_twice_refusal_keeps_its_message(self):
+        result, _ = _run(["get-page", "--name", "A", "--name", "a", "--max-chars", "100"],
+                         [_block("b", "x")])
+        assert result.exit_code != 0
+        assert ("page 'a' is named twice ('A'); "
+                "--max-chars and --from-block need each page once.") in result.stderr
+        api = MagicMock()
+        api.get_page.return_value = {"name": "real"}
+        api.get_page_blocks_tree.return_value = [_block("b", "x")]
+        with patch("logseq_cli.group.LogseqAPI", return_value=api), \
+             patch("logseq_cli.commands.pages.follow_pages") as follow:
+            follow.return_value = ([
+                MagicMock(requested="alias", page="real"),
+                MagicMock(requested="real2", page="Real"),
+            ], {})
+            result = split_runner().invoke(cli, [
+                "get-page", "--name", "alias", "--name", "real2", "--max-chars", "100"])
+        assert ("page 'real2' is named twice ('alias' means the same page); "
+                "--max-chars and --from-block need each page once.") in result.stderr
+
+
+class TestSizeNoteWording:
+    def test_each_hint_set(self):
+        from logseq_cli.render import size_note
+        assert size_note(5, ()) == "Note: output is 5 chars."
+        assert size_note(5, ("--max-chars",)) == (
+            "Note: output is 5 chars. --max-chars N cuts it between blocks and "
+            "names what is withheld.")
+        assert size_note(5, ("--heading",)) == (
+            "Note: output is 5 chars. --heading narrows it.")
+        assert size_note(5, ("--max-chars", "--heading", "--tail")) == (
+            "Note: output is 5 chars. --max-chars N cuts it between blocks and "
+            "names what is withheld; --heading or --tail narrows it.")
+
+    def test_bound_measures_only_without_a_cap_and_larger_than_the_threshold(self):
+        from logseq_cli.render import SIZE_NOTE_CHARS, bound
+        results = [{"page": "p", "blocks": []}]
+        for size, noted in ((SIZE_NOTE_CHARS, False), (SIZE_NOTE_CHARS + 1, True)):
+            got, note = bound(results, lambda r, n=size: "x" * n, None, None, "page")
+            assert got == results
+            assert (note == f"Note: output is {size} chars.") is noted
+            assert (note is None) is not noted
+
+
+# --- the same note on get-journal-range ------------------------------------
+
+def _range_plain(extra, tree_of_day, days=range(1, 6)):
+    """get-journal-range without --max-chars; ``tree_of_day`` maps a day number."""
+    api = MagicMock()
+    api.get_all_pages.return_value = _journal_pages(list(days))
+    api.get_page_blocks_tree.side_effect = lambda name: tree_of_day(int(name[8:10]))
+    with patch("logseq_cli.group.LogseqAPI", return_value=api):
+        return split_runner().invoke(cli, [
+            "get-journal-range", "--from", "2026-08-01", "--to", "2026-08-05", *extra])
+
+
+def _day_tree(size=5000):
+    return [_block("b", "x" * size)]
+
+
+def _log_tree(day):
+    return [_heading("h", "## Log", 2, [_block("b", "z" * 5000)])]
+
+
+def _one_day_of(size, extra=()):
+    """One day whose uncapped output is exactly ``size`` characters."""
+    probe = _range_plain([*extra, "--limit", "1"], lambda d: _day_tree(1), days=[1])
+    frame = len(probe.stdout) - 1
+    return lambda d: _day_tree(size - frame)
+
+
+class TestSizeNoteOnJournalRange:
+    def test_names_the_size_and_the_options_that_still_narrow(self):
+        result = _range_plain([], lambda d: _day_tree())
+        assert result.exit_code == 0, result.output
+        notes = _notes(result)
+        assert len(notes) == 1
+        assert notes[0].startswith(f"Note: output is {len(result.stdout)} chars. ")
+        assert notes[0].endswith(
+            "--max-chars N cuts it between blocks and names what is withheld; "
+            "--heading or --tail narrows it.")
+        assert "--outline" not in notes[0]
+
+    def test_stdout_is_what_a_large_cap_prints(self):
+        for args in (FORMATS[f] for f in ("text", "markdown", "json")):
+            plain = _range_plain(args, lambda d: _day_tree())
+            capped = _range_plain([*args, "--max-chars", HUGE], lambda d: _day_tree())
+            assert len(plain.stdout) > 20000, args
+            assert plain.stdout == capped.stdout, args
+            assert _notes(plain) and not _notes(capped), args
+
+    def test_the_threshold_is_larger_than(self):
+        at = _range_plain(["--limit", "1"], _one_day_of(20000), days=[1])
+        over = _range_plain(["--limit", "1"], _one_day_of(20001), days=[1])
+        assert len(at.stdout) == 20000
+        assert _notes(at) == []
+        assert "output is 20001 chars" in over.stderr
+
+    def test_a_cap_never_brings_this_note(self):
+        result = _range_plain(["--max-chars", "30000"], lambda d: _day_tree())
+        assert "narrows it" not in result.stderr
+
+    @pytest.mark.parametrize("flag", ["--tail", "--limit"])
+    def test_tail_is_not_named_when_tail_or_limit_is_set(self, flag):
+        result = _range_plain([flag, "5"], lambda d: _day_tree())
+        assert len(result.stdout) > 20000
+        assert "--heading narrows it" in result.stderr
+        assert "--tail" not in result.stderr
+
+    def test_heading_is_not_named_when_set(self):
+        result = _range_plain(["--heading", "## Log"], _log_tree)
+        assert len(result.stdout) > 20000
+        assert "--tail narrows it" in result.stderr
+        assert "--heading" not in result.stderr
+
+    def test_only_the_cut_is_left_when_heading_and_tail_are_set(self):
+        result = _range_plain(["--heading", "## Log", "--tail", "5"], _log_tree)
+        assert "names what is withheld." in result.stderr
+        assert "narrows" not in result.stderr
+
+    def test_from_block_names_only_max_chars(self):
+        """--heading and --tail act before --from-block and could drop its block."""
+        result = _range_plain(["--from-block", "b"], lambda d: _day_tree())
+        assert result.exit_code == 0, result.output
+        assert "output is" in result.stderr
+        assert "--max-chars N cuts it" in result.stderr
+        assert "narrows it" not in result.stderr
+
+    def test_tail_is_not_named_for_a_range_of_one_day(self):
+        result = _range_plain([], lambda d: _day_tree(25000), days=[1])
+        assert result.exit_code == 0, result.output
+        assert "--heading narrows it" in result.stderr
+        assert "--tail" not in result.stderr
+
+    def test_json_keeps_stdout_valid_and_the_note_on_stderr(self):
+        result = _range_plain(["--json"], lambda d: _day_tree())
+        assert result.exit_code == 0, result.output
+        assert len(json.loads(result.stdout)) == 5
+        assert _notes(result) and "--heading or --tail narrows it" in result.stderr
+
+    def test_a_failed_read_carries_the_note_in_notes(self):
+        """bound() runs before the partial_read failure: the held note goes
+        to the error's "notes", stderr stays one document."""
+        def tree(day):
+            if day == 3:
+                raise RuntimeError("boom")
+            return _day_tree()
+        result = _range_plain(["--json"], tree)
+        assert result.exit_code != 0
+        error = json.loads(result.stderr)
+        assert error["reason"] == "partial_read"
+        assert any("output is" in n for n in error["notes"])

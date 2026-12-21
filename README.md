@@ -161,7 +161,9 @@ the unbounded commands produce far more text than an agent can take in at once:
 
 For scale: Claude Code passes on about 30,000 characters of a shell command's
 output; past that the agent gets a 2,000-character preview and a file to read
-in parts.
+in parts. `get-page` and `get-journal-range` without `--max-chars` say so on
+stderr when their output passes 20,000 characters, and name the options that
+would narrow it.
 
 `get-journal-range` can skip days before fetching them (`--tail`, `--limit`)
 and keep one section per day (`--heading`); `get-journal-summary` can drop the
