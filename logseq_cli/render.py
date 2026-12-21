@@ -438,11 +438,30 @@ def first_uuids(results) -> dict:
     """
     return {r["page"]: (r.get("blocks") or [{}])[0].get("uuid") for r in results}
 
-def bound(results, render, max_chars, from_block, unit):
+SIZE_NOTE_CHARS = 20000  # AGENTS.md recommends --max-chars 20000; Claude Code files output away from about 30 KB
+
+def size_note(size, hints) -> str:
+    """The stderr note for an uncapped read larger than SIZE_NOTE_CHARS.
+
+    ``hints`` are the options that still work in this call, in the caller's
+    order; ``--max-chars`` is named as the cut, the others as narrowing.
+    """
+    clauses = []
+    if "--max-chars" in hints:
+        clauses.append("--max-chars N cuts it between blocks and names what is withheld")
+    narrow = [h for h in hints if h != "--max-chars"]
+    if narrow:
+        clauses.append(f"{' or '.join(narrow)} narrows it")
+    note = f"Note: output is {size} chars."
+    return f"{note} {'; '.join(clauses)}." if clauses else note
+
+def bound(results, render, max_chars, from_block, unit, hints=()):
     """Apply ``--from-block``, then ``--max-chars``, as both reads do.
 
-    Returns ``(results, note)``, ``note`` being the stderr note for a cut or
-    ``None``. Raises ``LookupError`` when no result holds ``from_block``.
+    Returns ``(results, note)``, ``note`` being the stderr note for a cut, the
+    size note (``hints`` as in :func:`size_note`) for an uncapped read over
+    SIZE_NOTE_CHARS, or ``None``.
+    Raises ``LookupError`` when no result holds ``from_block``.
     """
     context = 0
     if from_block:
@@ -453,7 +472,8 @@ def bound(results, render, max_chars, from_block, unit):
                 f"must come from a note of the same command with the same flags.")
         results, context = resumed
     if max_chars is None:
-        return results, None
+        size = len(render(results))
+        return results, size_note(size, hints) if size > SIZE_NOTE_CHARS else None
     results, summary = cap_results(results, render, max_chars, context)
     return results, capped_note(summary, unit) if summary else None
 

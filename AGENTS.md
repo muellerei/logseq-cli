@@ -94,7 +94,9 @@ command with `--from-block` and the uuid from the note until the note names
 no `--from-block`. A note that names the `--max-chars` a block needs instead
 ends the chain: raise the cap, or read that block alone with
 `get-block --id <uuid> --no-children`. The same
-two flags work on `get-journal-range`.
+two flags work on `get-journal-range`. Without `--max-chars`, `get-page` and
+`get-journal-range` note on stderr an output over 20000 characters, with its
+size and the options that still narrow it; stdout is unchanged.
 
 ### 2. Write to Journal
 

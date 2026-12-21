@@ -97,10 +97,10 @@ graph.
 | Command | Description |
 |---------|-------------|
 | `get-all-pages` | List all pages |
-| `get-page --page NAME [--no-backlinks] [--resolve-refs] [--with-ids] [--heading "## X"] [--outline] [--max-chars N] [--from-block UUID] [--format markdown]` | Page content with backlinks; optionally inline `((uuid))` refs or prefix UUIDs per line. `--no-backlinks` skips the backlink lookup, `--heading` returns only that section and fails when the page has no such heading: a heading (`## X`) is found at any depth, plain text at the top level only, and with several matches all sections are shown, with a warning on stderr. `--outline` lists the headings with their uuids; `--max-chars` cuts the output to size and `--from-block` continues it — see [Bounded output](../README.md#bounded-output). With `--resolve-refs`, a ref whose target was deleted is named on stderr — on stdout it renders exactly like an unresolved one. `--json` blocks carry `hash` (as in `get-block`), children included, computed before `--resolve-refs`; the backlinks carry none, and the text output shows none |
+| `get-page --page NAME [--no-backlinks] [--resolve-refs] [--with-ids] [--heading "## X"] [--outline] [--max-chars N] [--from-block UUID] [--format markdown]` | Page content with backlinks; optionally inline `((uuid))` refs or prefix UUIDs per line. `--no-backlinks` skips the backlink lookup, `--heading` returns only that section and fails when the page has no such heading: a heading (`## X`) is found at any depth, plain text at the top level only, and with several matches all sections are shown, with a warning on stderr. `--outline` lists the headings with their uuids; `--max-chars` cuts the output to size and `--from-block` continues it — see [Bounded output](../README.md#bounded-output). Without `--max-chars`, an output over 20000 characters is reported on stderr with its size and the options that would narrow it; stdout is unchanged. With `--resolve-refs`, a ref whose target was deleted is named on stderr — on stdout it renders exactly like an unresolved one. `--json` blocks carry `hash` (as in `get-block`), children included, computed before `--resolve-refs`; the backlinks carry none, and the text output shows none |
 | `get-block --id UUID [--no-children]` | Block by UUID; `--no-children` returns the block alone. Text output starts with `Page: <name>` and `Parent: <uuid>`, or `Parent: (page)` directly under the page; the uuid works as the next `--id`. `--json` is Logseq's answer with page and parent as database ids, plus `hash` on the block and on each child block, and `tree_hash` (block and all descendants, content and order) on the block itself unless `--no-children`. The hash ignores collapsing, `id::` and `CLOCK` lines; it changes with text, marker, properties and `State "DONE"` lines. Text output shows neither |
 | `find-block --content TEXT [--page NAME] [--regex] [--first \| --limit N \| --exactly-one] [--with-children \| --uuid-only]` | Find blocks by content. `--uuid-only` prints bare uuids, one per line, and fails on no match. `--exactly-one` fails unless exactly one block matches and lists the matches otherwise; use it for a block to write to, `U=$(... --exactly-one --uuid-only)`, where `--first` would pick one of several. A common word matches thousands of blocks, so `--limit N` caps the output and the number withheld goes to stderr; `--first` is the same with N=1. `--with-children` prints each match with its sub-blocks indented, instead of guessing a line count with `get-page \| grep -A<n>`; costs one extra read per match, capped at 25 with the remainder reported. `--json` matches carry `hash` (as in `get-block`), and their children with `--with-children`; the text output shows none |
-| `get-journal-range --from DATE --to DATE [--resolve-refs] [--tail N] [--limit N] [--heading "## Log"] [--max-chars N] [--from-block UUID]` | Batch journal read; parallel (5 workers default). `--tail/--limit/--heading/--max-chars` bound the output (`--heading` as in `get-page`, with one warning per day that has the heading more than once), `--from-block` continues a cut one — see [Bounded output](../README.md#bounded-output). `--json` blocks carry `hash` (as in `get-block`), children included, computed before `--resolve-refs`; the text output shows none |
+| `get-journal-range --from DATE --to DATE [--resolve-refs] [--tail N] [--limit N] [--heading "## Log"] [--max-chars N] [--from-block UUID]` | Batch journal read; parallel (5 workers default). `--tail/--limit/--heading/--max-chars` bound the output (`--heading` as in `get-page`, with one warning per day that has the heading more than once), `--from-block` continues a cut one — see [Bounded output](../README.md#bounded-output). Without `--max-chars`, an output over 20000 characters is reported on stderr with its size and the options that would narrow it; stdout is unchanged. `--json` blocks carry `hash` (as in `get-block`), children included, computed before `--resolve-refs`; the text output shows none |
 | `search-pages --query TEXT` | Case-insensitive name search |
 | `get-backlinks --page NAME [--with-context] [--limit N]` | Pages linking to NAME. `--with-context` also shows the blocks that do the linking — they arrive with the same API call, so it costs no extra read; `--limit` (default 3) caps the blocks per page and reports the remainder; `0` keeps all |
 | `get-journal-summary --range RANGE [--no-content]` | Journal summary (today, this week, last 30 days). `--no-content` drops the per-day bodies |
@@ -333,6 +333,15 @@ the [README](../README.md#bounded-output).
   with its ancestors, ends the chain: the note names the `--max-chars` it
   needs, and `--json` puts it in `cut.needs`. A page named twice is refused,
   since its block uuids would be too.
+- Without `--max-chars`, `get-page` and `get-journal-range` report an output
+  over 20000 characters on stderr: its size, and the options that still
+  narrow it in this call (`--max-chars`, `--heading`, `--outline` for
+  `get-page`; `--max-chars`, `--heading`, `--tail` for `get-journal-range`),
+  leaving out any already set or refused in that combination. With
+  `--from-block` only `--max-chars` is named, and `--tail` is left out for a
+  range of one day. stdout is unchanged; under `--json` the note is held
+  like any other and, when the command then fails, sits in the error's
+  `notes`.
 - `get-page --outline` prints only the headings, each with its uuid,
   indented by how they nest (one tab per heading whose section holds it, not
   per `#`), and reads no backlinks. Read the outline of a large page first,
@@ -345,7 +354,8 @@ Truncation is never silent: whenever anything is omitted, a note goes to
 **stderr** (`showing 3 of 20 journal day(s) ... 17 omitted`,
 `showing 10 of 1382 match(es) ... 1372 omitted`, `12 block(s) withheld on
 '...', cut in section '## Log' ... plus --from-block <uuid>`) while
-stdout stays pure payload. Without truncation there is no note.
+stdout stays pure payload. Without truncation there is no cut note; a read
+over 20000 characters without `--max-chars` gets the size note instead.
 
 ## Round-trip reduction
 

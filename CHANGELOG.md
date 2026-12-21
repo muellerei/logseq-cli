@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Entries say what was wrong, how it was found and what the fix cost, so this
 file carries most of the reasoning behind the tool.
 
+## [Unreleased]
+
+### Added
+
+- `get-page` and `get-journal-range` report an output over 20000 characters
+  on stderr when no `--max-chars` is given: its size, and the options that
+  still narrow it in this call (`--max-chars`, `--heading`, `--outline` for
+  `get-page`; `--max-chars`, `--heading`, `--tail` for `get-journal-range`),
+  minus any already set or refused in that combination. With `--from-block`
+  only `--max-chars` is named, because the others act before it and could
+  drop its block; `--tail` is not named for a range of one day, where it
+  cuts nothing. An agent that read a large page whole got an output its
+  harness cut or filed away, and read the page again in parts; the note
+  names the cheaper way before that. stdout is unchanged in every format;
+  under `--json` the note is held like any other and, when the command then
+  fails, carried in the error's `notes`. The check adds one more render of
+  the output, measured at 0.3 to 2.5 ms on a 30 KB page.
+
 ## [0.20.0] - 2026-12-17
 
 ### Added
