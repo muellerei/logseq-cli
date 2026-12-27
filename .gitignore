@@ -5,6 +5,7 @@ local/
 # business in a published repository.
 CLAUDE.md
 .claude/
+.omp/
 
 # Credentials
 .env
